@@ -670,7 +670,7 @@ export class Task {
 		askTs?: number
 	}> {
 		// Allow resume asks even when aborted to enable resume button after cancellation
-		if (this.taskState.abort && type !== "resume_task" && type !== "resume_completed_task") {
+		if (this.taskState.abandoned || (this.taskState.abort && type !== "resume_task" && type !== "resume_completed_task")) {
 			throw new Error("Cline instance aborted")
 		}
 		let askTs: number
@@ -794,10 +794,11 @@ export class Task {
 			() =>
 				this.taskState.askResponse !== undefined ||
 				this.taskState.lastMessageTs !== askTs ||
+				this.taskState.abandoned ||
 				(shouldWakeOnAbort && this.taskState.abort),
 			{ interval: 100 },
 		)
-		if (shouldWakeOnAbort && this.taskState.abort) {
+		if (this.taskState.abandoned || (shouldWakeOnAbort && this.taskState.abort)) {
 			throw new Error("Cline instance aborted")
 		}
 		if (this.taskState.lastMessageTs !== askTs) {
@@ -1237,7 +1238,16 @@ export class Task {
 		this.taskState.isInitialized = true
 		this.taskState.abort = false // Reset abort flag when resuming task
 
-		const { response, text, images, files } = await this.ask(askType) // calls poststatetowebview
+		let resumeResponse: Awaited<ReturnType<Task["ask"]>>
+		try {
+			resumeResponse = await this.ask(askType) // calls poststatetowebview
+		} catch (error) {
+			if (this.taskState.abandoned && error instanceof Error && error.message === "Cline instance aborted") {
+				return
+			}
+			throw error
+		}
+		const { response, text, images, files } = resumeResponse
 
 		// Initialize newUserContent array for hook context
 		const newUserContent: ClineContent[] = []
@@ -3202,7 +3212,11 @@ export class Task {
 				// 	this.userMessageContentReady = true
 				// }
 
-				await pWaitFor(() => this.taskState.userMessageContentReady)
+				// Aborted tool handlers may never mark their response ready.
+				await pWaitFor(() => this.taskState.userMessageContentReady || this.taskState.abort || this.taskState.abandoned)
+				if (this.taskState.abort || this.taskState.abandoned) {
+					return true
+				}
 
 				// Save checkpoint after all tools in this response have finished executing
 				await this.checkpointManager?.saveCheckpoint()

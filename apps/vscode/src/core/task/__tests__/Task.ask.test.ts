@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert"
+import { Controller } from "@core/controller"
 import * as NotificationHook from "@core/hooks/notification-hook"
 import { Task } from "@core/task"
 import type { ClineMessage } from "@shared/ExtensionMessage"
@@ -13,6 +14,7 @@ async function flushMicrotasks(iterations = 5) {
 
 function createFakeTask(taskState: {
 	abort: boolean
+	abandoned?: boolean
 	askResponse: string | undefined
 	askResponseText: string | undefined
 	askResponseImages: string[] | undefined
@@ -42,6 +44,62 @@ function createFakeTask(taskState: {
 }
 
 describe("Task.ask", () => {
+	for (const askType of ["resume_task", "resume_completed_task"] as const) {
+		it(`stops a pending ${askType} when its controller permanently clears the task`, async () => {
+			const clock = sinon.useFakeTimers()
+			const taskState = {
+				abort: true,
+				abandoned: false,
+				askResponse: undefined,
+				askResponseText: undefined,
+				askResponseImages: undefined,
+				askResponseFiles: undefined,
+				lastMessageTs: undefined,
+			}
+			const { fakeTask } = createFakeTask(taskState)
+			const task = Object.assign(fakeTask, {
+				abortTask: async () => {
+					taskState.abort = true
+				},
+			})
+			const controller = {
+				task: task as typeof task | undefined,
+				stateManager: { clearTaskSettings: async () => undefined },
+			}
+
+			try {
+				const askPromise = Task.prototype.ask.call(task as unknown as Task, askType)
+				const rejection = assert.rejects(askPromise, /Cline instance aborted/)
+				await flushMicrotasks()
+				await clock.tickAsync(100)
+				assert.equal(taskState.abandoned, false)
+
+				await Controller.prototype.clearTask.call(controller as unknown as Controller)
+				assert.equal(controller.task, undefined)
+				assert.equal(taskState.abandoned, true)
+				await clock.tickAsync(100)
+				await rejection
+				assert.equal(clock.countTimers(), 0)
+			} finally {
+				clock.restore()
+			}
+		})
+	}
+
+	it("does not start a new resume ask for a task that has already been cleared", async () => {
+		const { clineMessages, fakeTask } = createFakeTask({
+			abort: true,
+			abandoned: true,
+			askResponse: undefined,
+			askResponseText: undefined,
+			askResponseImages: undefined,
+			askResponseFiles: undefined,
+			lastMessageTs: undefined,
+		})
+		await assert.rejects(Task.prototype.ask.call(fakeTask as unknown as Task, "resume_task"), /Cline instance aborted/)
+		assert.equal(clineMessages.length, 0)
+	})
+
 	it("keeps resume asks waiting for a user response even when the task is aborted", async () => {
 		const clock = sinon.useFakeTimers()
 		const taskState: {

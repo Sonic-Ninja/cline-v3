@@ -1,62 +1,48 @@
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { defineConfig } from "vitest/config";
-
-const rootDir = dirname(fileURLToPath(import.meta.url));
+import path from "path"
+import { defineConfig } from "vitest/config"
 
 export default defineConfig({
-	resolve: {
-		alias: [
+	test: {
+		globals: true,
+		environment: "node",
+		maxWorkers: 2,
+		coverage: {
+			reporter: ["text", "json", "html"],
+			exclude: ["node_modules/", "dist/"],
+		},
+		projects: [
 			{
-				find: /^@cline\/core\/telemetry$/,
-				replacement: resolve(
-					rootDir,
-					"../../sdk/packages/core/src/services/telemetry/index.ts",
-				),
+				extends: true,
+				test: {
+					name: "unit",
+					include: ["src/**/*.test.{ts,tsx}", "tests/**/*.test.{ts,tsx}"],
+					exclude: ["src/**/*.markdown.test.tsx"],
+				},
 			},
 			{
-				find: /^@cline\/core$/,
-				replacement: resolve(rootDir, "../../sdk/packages/core/src/index.ts"),
-			},
-			{
-				find: /^@cline\/core\/(.+)$/,
-				replacement: resolve(rootDir, "../../sdk/packages/core/src/$1"),
-			},
-			{
-				find: /^@cline\/llms$/,
-				replacement: resolve(rootDir, "../../sdk/packages/llms/src/index.ts"),
-			},
-			{
-				find: /^@cline\/llms\/(.+)$/,
-				replacement: resolve(rootDir, "../../sdk/packages/llms/src/$1"),
-			},
-			{
-				find: /^@cline\/shared\/(.+)$/,
-				replacement: resolve(rootDir, "../../sdk/packages/shared/src/$1"),
-			},
-			{
-				find: /^@cline\/agents$/,
-				replacement: resolve(rootDir, "../../sdk/packages/agents/src/index.ts"),
-			},
-			{
-				find: /^@cline\/core$/,
-				replacement: resolve(rootDir, "../../sdk/packages/core/src/index.ts"),
-			},
-			{
-				find: /^@cline\/shared$/,
-				replacement: resolve(rootDir, "../../sdk/packages/shared/src/index.ts"),
+				extends: true,
+				test: {
+					name: "markdown",
+					include: ["src/**/*.markdown.test.tsx"],
+					env: { FORCE_COLOR: "3" },
+				},
 			},
 		],
 	},
-	test: {
-		environment: "node",
-		include: ["src/**/*.test.ts"],
-		exclude: ["src/**/*.e2e.test.ts", "src/tests/**"],
-		// Default 5s is tight on CI: each test uses `resetModules()` + dynamic `import("./main")`
-		// (large graph). Cold transforms occasionally exceed 5s on shared runners.
-		testTimeout: 15_000,
-		pool: "forks",
-		maxWorkers: 1,
-		fileParallelism: false,
+	resolve: {
+		alias: {
+			vscode: path.resolve(__dirname, "src/vscode-shim.ts"),
+			// Match the canonical shared legacy core paths in tsconfig.json
+			"@": path.resolve(__dirname, "../vscode/src"),
+			"@api": path.resolve(__dirname, "../vscode/src/core/api"),
+			"@core": path.resolve(__dirname, "../vscode/src/core"),
+			"@generated": path.resolve(__dirname, "../vscode/src/generated"),
+			"@hosts": path.resolve(__dirname, "../vscode/src/hosts"),
+			"@integrations": path.resolve(__dirname, "../vscode/src/integrations"),
+			"@packages": path.resolve(__dirname, "../vscode/src/packages"),
+			"@services": path.resolve(__dirname, "../vscode/src/services"),
+			"@shared": path.resolve(__dirname, "../vscode/src/shared"),
+			"@utils": path.resolve(__dirname, "../vscode/src/utils"),
+		},
 	},
-});
+})

@@ -1,23 +1,70 @@
 {
-	"extends": "../tsconfig.apps.json",
 	"compilerOptions": {
-		"target": "ES2022",
-		"module": "ESNext",
-		"moduleResolution": "bundler",
-		"lib": ["ES2022"],
-		"jsx": "react-jsx",
-		"jsxImportSource": "@opentui/react",
-		"strict": true,
 		"esModuleInterop": true,
-		"skipLibCheck": true,
+		"experimentalDecorators": true,
 		"forceConsistentCasingInFileNames": true,
-		"resolveJsonModule": true,
 		"isolatedModules": true,
-		"noUnusedLocals": true,
-		"noUnusedParameters": true,
+		"jsx": "react",
+		"jsxFactory": "React.createElement",
+		"lib": [
+			"es2022",
+			"DOM"
+		],
+		"module": "esnext",
+		"moduleResolution": "Bundler",
+		"noFallthroughCasesInSwitch": true,
+		"noImplicitOverride": true,
 		"noImplicitReturns": true,
-		"noFallthroughCasesInSwitch": true
+		"noUnusedLocals": false,
+		"resolveJsonModule": true,
+		"skipLibCheck": true,
+		"sourceMap": true,
+		"strict": true,
+		"target": "es2022",
+		"useDefineForClassFields": true,
+		"useUnknownInCatchVariables": false,
+		"paths": {
+			"@/*": [
+				"../vscode/src/*"
+			],
+			"@api/*": [
+				"../vscode/src/core/api/*"
+			],
+			"@core/*": [
+				"../vscode/src/core/*"
+			],
+			"@generated/*": [
+				"../vscode/src/generated/*"
+			],
+			"@hosts/*": [
+				"../vscode/src/hosts/*"
+			],
+			"@integrations/*": [
+				"../vscode/src/integrations/*"
+			],
+			"@packages/*": [
+				"../vscode/src/packages/*"
+			],
+			"@services/*": [
+				"../vscode/src/services/*"
+			],
+			"@shared/*": [
+				"../vscode/src/shared/*"
+			],
+			"@utils/*": [
+				"../vscode/src/utils/*"
+			]
+		},
+		"rootDir": "..",
+		"outDir": "dist"
 	},
-	"include": ["src/**/*"],
-	"exclude": ["node_modules", "dist"]
+	"include": [
+		"src/**/*",
+		"esbuild.mts"
+	],
+	"exclude": [
+		"node_modules",
+		"dist",
+		"*.tgz"
+	]
 }

@@ -1,305 +1,325 @@
-# Cline CLI Changelog
+# cline
 
-## 3.0.23
+## [2.18.0]
 
-- Fixed Vertex AI GCP settings configuration
-- Fixed the Azure Foundry API version
-- Added support for configured agents as subagent tools
-- Centralized OAuth management into the SDK
-- Fixed an error caused by disabled reasoning on Fable 5
+### Added
 
-## 3.0.22
+- Restore foreground terminal support and settings.
+- Add latest OpenAI, SAP AI Core, and Z AI models.
 
-- Added support for the Claude Fable 5 model
-- Fixed MiniMax M3 thinking controls so they route correctly across gateways
+### Fixed
 
-## 3.0.21
+- Fix hook template JSON escaping.
+- Improve ripgrep file search error handling.
 
-- Added a global auto-update setting that controls automatic updates on CLI startup
-- Added a Cline credits refill link
-- Fixed scrolling for inline ask-question responses
-- Fixed connector thread session routing and stale hub session handling
-- Added support for Vertex AI Application Default Credentials (ADC) with tool use
-- Fixed empty message content replay for Bedrock
-- Cleaned up the OpenAI Codex model list
+### Changed
 
-## 3.0.20
+- Remove hardcoded model lists from docs.
 
-- Installed plugin wrappers are now named from their source (npm package name, git repo, remote filename, official slug, or local directory) instead of an opaque hash, making installed plugins easier to identify.
+## [2.17.0]
 
-## 3.0.19
-
-- Fixed CLI auto-update to use `npm update` so updates apply reliably, while preserving the installed release channel (e.g. nightly).
+### Added
 
-## 3.0.18
+- Add GPT-5.5 model support for OpenAI Codex subscription users.
 
-- Fix Slack channel mentions so replies post in the original message's thread.
-- Fix the abort indicator to clear immediately when a task is cancelled.
-- Sync the Fireworks AI model registry and refresh the bundled model catalog with current platform offerings.
-- Bump the bundled SDK to v0.0.43, which forces a running Cline Hub to restart so it picks up the latest SDK code.
+### Changed
 
-## 3.0.17
+- Improve `cline-core` runtime memory diagnostics used by CLI:
+  - enable near-heap-limit heap snapshots
+  - add periodic memory usage logging
+  - log discovered heap snapshots on abnormal exits for easier OOM debugging
 
-- Fix a regression introduced in 3.0.15 where the interactive CLI could get stuck after stopping and restarting Cline Hub and then pressing Escape to cancel a request. The CLI now detects stale or missing sessions, recovers any pending messages, and starts a fresh session instead of failing with "session not found".
-- Fix Ctrl+C and Hub shutdown races that surfaced as "hook dispatch failed" and WebSocket connection errors from late hook events racing against Hub shutdown.
-- Fix the Hub daemon being shut down prematurely when a runtime request was aborted, so the daemon now stays alive.
-- Improve the Telegram connector with a new `--allowed-user-id` flag to restrict which Telegram users are authorized to interact with the agent.
+## [2.16.0]
 
-## 3.0.16
+### Added
 
-- Install official Cline plugins by slug off the new github.com/cline/plugins collection.
-- Uninstall plugins using `cline plugin uninstall <plugin>` or in the TUI.
-- Plugins can now bundle skills, and plugin skills are grouped together in settings.
-- Add Slack socket mode support.
-- Allow a custom base URL for Anthropic vendor-type providers.
-- Fix OAuth token migration for users signed in through the old extension.
-- Use a union schema for read-files tool input validation.
-- Add a `CLINE_PLUGIN_IMPORT_TIMEOUT_MS` env override to control the plugin import timeout.
+- Wire up remote `globalSkills` from enterprise remote config with full toggle support and system prompt integration — enterprise-managed skills now support `alwaysEnabled` enforcement
+- Add dedicated "Quota Exceeded" error message when Cline account spend caps are hit
 
-## 3.0.15
+### Fixed
 
-- Add Cline Hub, a web app for monitoring connected clients, viewing and driving sessions, streaming assistant output, and restarting the local hub, with local, LAN, and tunnel usage gated by a room secret.
-- Support global AGENTS rules so agent rules can be applied across all sessions, not just per-project.
-- Let plugins contribute static or dynamic rule content when installed in the sandbox.
-- Bind Discord sessions to individual message authors so different Discord users no longer share chat state in a thread.
-- Support participant mute targets in Discord: resolve `/mute` and `/unmute` from user mentions or raw user IDs to mute a specific participant in a thread.
-- Make OAuth URLs clickable in the TUI.
-- Refresh the bundled model catalog, adding Claude Opus 4.8, Moonshot Kimi K2.6, and Qwen3.7 Max (with cache support).
-- Discover SDK skill directories that are symlinked, including handling circular symlinks.
-- Steer active connector sessions across turn keys by matching on session ID, so replies continue the existing session instead of starting a duplicate.
-- Stop the Discord connector after repeated identical errors (per thread, within a time window) to prevent error messages from flooding a channel.
-- Fix Discord connector registration and reply fallback handling.
-- Fix SAP AI Core to use the AI SDK community provider.
-- Log ACP output as diagnostics instead of errors so normal output no longer appears as errors.
+- Fix OOM crashes during long conversations by setting `--max-old-space-size=8192` for the cline-core Node.js process (was defaulting to ~2 GB)
+- Show detailed error information instead of a generic caught error message
+- Update `axios` to 1.15.0 across all packages
 
-## 3.0.14
+### Changed
 
-- Fix OTEL telemetry variable bundling so telemetry is correctly enabled in compiled CLI builds: guard against environments where `process.env` is undefined and remove optional chaining so bundlers can inline the values at build time.
+- Remove dead ACP terminal setter stubs as part of foreground terminal mode removal
 
-## 3.0.13
+## [2.15.0]
 
-- Show a loading dialog while resuming a session from history so the TUI no longer appears frozen during the load.
-- Speed up the `/clear` command by deferring new session creation until you send the next prompt, so clearing no longer blocks on spinning up an empty session.
+### Added
 
-## 3.0.12
+- Add Claude Opus 4.7 model support
+- Inline value reuse in user-level remote-config discovery
+- Add `globalSkills` to remote config
 
-- Show a loading dialog while the config screen switches provider or model so the transition no longer looks frozen.
-- Render the ask question tool prompt inline with the conversation so the question and suggested answers stay attached to the assistant turn that asked them, instead of appearing in a separate modal.
-- Allow manual `cline update` runs to install the latest published version immediately, bypassing the release age gate that delays automatic updates.
-- Refresh the bundled SDK to 0.0.42, updating the model catalog.
+### Fixed
 
-## 3.0.11
+- Stabilize Windows CI test path handling
 
-- Fix a regression in the ChatGPT OAuth provider where requests failed with `max_output_tokens not supported`, by restoring the full output token budget instead of applying an implicit cap.
-- Hide the `Space toggle` hint in the config footer when the highlighted row is not toggleable (rules, agents, hooks).
-- Authenticate Vertex Gemini through Google auth when `gcp.projectId` is configured, and surface the full Vertex model list instead of only Claude models.
-- Include tool names in tool result content blocks so message logs and session history consistently track which tool produced each result.
+## [2.14.0]
 
-## 3.0.10
+### Added
 
-- Install plugins from `file://` URLs in addition to npm and git sources.
-- Show Ollama API key note in TUI settings so users know when to provide an API key.
-- Keep interactive sessions alive when idle or awaiting approval instead of treating them as ended, and stop reading message files for every session when `hydrate: false`.
-- Add Poolside as a provider.
-- Add Gemini 3.5 Flash to the Gemini provider model list.
-- Auto-detect Telegram bot username from the bot token so the Telegram connector no longer requires it to be configured separately.
-- Notify connectors when a scheduled execution fails, not just when it succeeds.
-- Bake OTEL telemetry variables into the CLI at build time so telemetry works in nightly and production builds.
-- Preserve model output token limits from the SDK model catalog so context window math matches the upstream provider.
-- Soften the visual treatment of rejected tool calls in the TUI.
-- Hide the skills tool from the system prompt when skills are disabled, and refresh slash commands after toggling a skill.
-- Restore AWS Bedrock profile-based auth during legacy config migration so profiles set via `awsAuthentication: "profile"` are preserved without `awsUseProfile`.
-- Cache global settings reads keyed by file mtime so repeated reads skip the JSON parse and zod validation on the hot path.
+- Simplify unified `cline update` flow for `cline` and `kanban`
+- Docs updates
 
-## 3.0.9
+### Fixed
 
-- Speed up CLI startup with plugins by loading sandboxed plugins concurrently and caching plugin tool descriptors per plugin, provider, and model.
-- Speed up plugin and tool config toggles by updating the TUI optimistically and persisting changes without reloading the full config or reimporting plugins.
-- Restore fuzzy ranking for the @-mention file picker so the most relevant files appear first.
-- Keep the interactive CLI session alive after cancelling a task instead of tearing the session down.
-- Accept dash-prefixed prompts when passed after `--`, so prompts starting with `-` are no longer parsed as flags.
-- Recover from hub abort cleanup failures so a cancel that hits an error no longer crashes the runtime host.
-- Route GLM thinking through provider metadata so thinking-enabled GLM models behave correctly through the gateway.
+- Update Kanban migration view copy
 
-## 3.0.8
+## [2.12.0]
 
-- Use Telegram numeric participant ids so renamed users stay linked to the same participant in the Telegram connector.
-- Keep failed plugins visible in the config UI with their load/setup phase and error details so broken plugin definitions are easier to diagnose.
-- Move the Create Session Fork shortcut from Opt+F to Opt+R so terminal word-right navigation works again.
-- Fix AWS Bedrock region and profile detection in the CLI onboarding, and surface bearer-token and additional Bedrock config fields in the provider config screens.
-- Fix inflated token usage counts caused by AgentRuntime.execute() not resetting usage between calls, which the local runtime host was then double-counting on top of the session baseline.
-
-## 3.0.7
-
-- Skip the ChatGPT OAuth model refresh on session startup so the CLI launches without the extra network round-trip.
-- Align the ChatGPT OAuth model catalog with the Codex provider list so the available models match the subscription tier.
+### Added
 
-## 3.0.6
-
-- Fix ChatGPT provider model list to include the codex variants and the gpt-5.2, gpt-5.4, and gpt-5.4-mini subscription models.
+- `read_file` tool now supports chunked reading for targeted file access
 
-## 3.0.5
+### Fixed
 
-- Show plugin-provided tools and slash commands in the CLI settings dialog by hydrating them through the sandbox.
-- Preserve hydrated plugin tools and config reload options when toggling settings, so they no longer disappear after a toggle.
+- Exclude `new_task` tool from system prompt in yolo/headless mode
 
-## 3.0.4
-
-- Improve light theme TUI colors so chat, status bar, tool output, and syntax highlighting render with better contrast on light terminals.
-- Fix plugin tools failing in the production npm build by bundling the SDK deps plugins import at runtime.
-
-## 3.0.3
-
-- Add `--worktree` flag that auto-creates a fresh git worktree under `~/.cline/worktrees/` and runs the task there. Works with `--taskId` and `--continue` so you can resume a task in an isolated worktree to try a different approach.
-- Show session status in the CLI history view and refresh status rows in place while the standalone history TUI is open.
-- Restore the OpenAI compatible provider in the auth flow and preserve stored model metadata when configuring or migrating OpenAI-compatible providers.
-- Fix dropped macOS screenshots when pasting them into the TUI or asking the agent to read them: paths containing U+202F (narrow no-break space) and other Unicode variants now resolve to the real file instead of failing with ENOENT.
-- Accept bearer token auth for AWS Bedrock and map AWS profiles correctly when configuring the Bedrock gateway.
-- Honor `--thinking none` for Ollama models that ship with reasoning enabled by default.
-- Recover from detached hub event errors instead of crashing the session.
-- Refine the shared system prompt with clearer guidance on tool output formatting, unsupported file reads, long-running shell commands, and final verification before completing a task.
-
-## 3.0.2
-
-- Fix token count display showing inflated numbers in the TUI.
-
-## 3.0.1
-
-- Fix CLI release cleanup scripts so they work correctly on Windows.
-- Fix the kanban migration notice wording in the TUI.
-
-## 3.0.0
-
-Introducing our new Cline CLI built on our new SDK and comes with a snappy new TUI.
-
-Install:
-
-```sh
-npm install -g cline
-```
-
-For nightly builds:
-
-```sh
-npm install -g cline@nightly
-```
-
-## 0.0.13
-
-- Detect prompt-cache support from cache write pricing so providers with write-only caching are represented correctly in the model catalog
-- Dual-publish `@clinebot/cli` mirror wrapper so existing users who installed via `npm i -g @clinebot/cli` continue receiving updates
-- Fix response truncation for OpenAI Codex model responses
-
-## 0.0.12
-
-- Fix markdown rendering in the published binary: headers, inline code, blockquotes, bold, italic, and lists now render with proper syntax highlighting (tables were the only element working before)
-- Add keyboard shortcuts for scrolling through the chat transcript (Page Up/Down, Home/End)
-- Preserve typed input when selecting slash command skills instead of clearing the prompt
-- Fix `--thinking none` being ignored when persisted reasoning settings existed, which caused DeepSeek API errors
-- Fix terminal cleanup on exit so the summary prints cleanly
-- Fix onboarding provider model resolution
-- Hide ChatGPT subscription provider usage costs
-- Handle file index prewarm timeouts gracefully instead of hanging
-
-## 0.0.11
-
-- Add `/skills` slash command for browsing and toggling available skills interactively
-- System prompts from AI SDK are now passed via the dedicated `system` option instead of being embedded in message history
-- Context compaction can now be triggered manually and runs more reliably
-- Disable the search tool in yolo mode so the model uses bash for searching instead
-- Fix `submit_and_exit` completion policy not being wired through to the runtime
-- Fix resumed sessions losing tool results when an abort interrupted tool execution mid-turn
-- Fix interactive sessions becoming unusable after aborting a running turn
-- Fix strict JSON schema mode rejecting valid tool schemas with unions, optional fields, and nullable types
-- Fix stray log output appearing over the TUI when the log file fallback wrote directly to the stderr file descriptor, bypassing the TUI's stdio capture
-- Refresh the built-in model catalog with the latest available models and pricing
-
-## 0.0.10
-
-- Improve local provider onboarding: setting up Ollama, LM Studio, or other local providers now prompts for the endpoint URL directly, supports typing a model ID manually when the provider returns no models, and correctly discovers models from your saved endpoint
-- Ctrl+C no longer cancels a running turn -- it now clears the input field or exits the CLI, matching standard terminal behavior. Use Escape to cancel a running turn instead
-- Thinking level chosen in the model picker now persists across CLI restarts instead of resetting to off
-- The context bar now shows visible progress as tokens are used, instead of appearing empty on some terminal themes
-- The status bar token count now shows actual context window usage instead of over-counting across multiple model calls in a turn
-- Resuming a saved session now correctly displays the accumulated cost
-- Sessions are now saved to disk after each assistant response, so conversation progress survives crashes or unexpected exits
-- Auto-compaction now runs inline during model requests, keeping long conversations within the context window automatically
-- The home screen robot now follows the cursor while you type
-- Hub websocket connections now automatically reconnect after going idle, so sessions no longer silently lose their connection to the hub daemon
-- MCP stdio servers on Windows no longer spawn visible console windows
-- Tool input schemas containing `allOf` clauses are now handled correctly instead of being rejected
-- Login now uses device auth exclusively
-- Fix chat input and chat view text losing its indent on wrapped lines
-
-## 0.0.9
-
-- Fix stray text appearing over the TUI when background operations (like hub restart messages) write directly to stdout/stderr during interactive sessions
-- Fix hub connection recovery: when a newer CLI instance restarts the shared hub daemon, already-running CLI sessions now automatically reconnect to the new hub endpoint instead of failing with transport errors
-
-## 0.0.8
-
-- Fix crash when pressing Escape to cancel a running turn
-- Add plugin and SDK tool toggles to the settings panel
-- Add `@cline/sdk` as a user-facing alias for `@cline/core`
-- Improve hub recovery with better error handling, logging, and recovery timeouts
-- Show session summary (ID, model, cost, resume command) on exit
-- Fix OAuth browser-launch failure
-- Fix compact no-op being reported indistinctly
-- Fix CLI history resume being non-transactional (could leave blank UI or corrupt session on disk)
-- Fix cross-client session history not loading Code/VS Code sessions, and fix interactive turn status showing stale state
-- Fix configuration file paths for hooks and rules (now resolve from `~/.cline/hooks` and `~/.cline/rules`)
-- Fix Telegram connector: honor `--no-tools` flag, lock tool-disabled mode across state changes, post replies as raw text to avoid markdown parse failures, add `/help` and `/start` commands
-- Clean up CLI program description and compact slash command descriptions
-- Clean up CLI flags
-
-## 0.0.7
-
-- Fix graceful recovery when the model returns malformed tool call inputs, preventing crashes mid-conversation
-- Add settings toggles for core skills (enable/disable individual skills from the settings panel)
-- Secure the local hub daemon with a discovery auth token, preventing unauthorized local access
-- Fix auto-approve tool policies being incorrectly reset after session restore
-- Fix npm wrapper detection for auto updates, so self-update works when the CLI is invoked through npm/npx shims
-- Improve fork session UX with clearer prompts and smoother flow
-- Fix manual thinking budget not being applied when using Anthropic models directly
-- Improve account onboarding flow with better error messages and step sequencing
-- Add enable/disable controls for individual tools and plugins
-- Fix abort handling so the public run promise resolves correctly when a run is cancelled
-- Fix markdown token styling in chat output
-- Fix chat auto-scrolling to bottom on message submit
-- Fix hub tool capabilities being routed to the wrong session
-- Revert loading extension-created sessions from history (was causing issues)
-
-## 0.0.6
-
-- Add checkpoint restore: press Esc twice or type `/undo` to rewind to a previous checkpoint, with options to restore chat only or chat + workspace
-- Fix clipboard: fall back to system clipboard (pbcopy, PowerShell, wl-copy, xclip) when OSC 52 fails, fixing copy for longer text selections
-- Fix prompt focus: restore focus to the prompt input after dialogs close, preventing the input from becoming unresponsive after using `/settings`
-
-## 0.0.5
-
-- The input field has been completely redesigned -- the old bordered box is replaced with a clean chevron-prompt style that adapts its background color to any terminal theme using perceptual OKLAB color math. Light terminals are fully supported now.
-- Pasting 5+ lines into the input shows a compact preview marker instead of flooding the textarea. The full content is still submitted.
-- Arrow-key history navigation respects cursor position so you don't lose your place when scrolling through previous prompts.
-- The TUI renders immediately instead of blocking while the hub daemon boots. Hub readiness and session hydration happen in the background.
-- Listing previous sessions no longer hydrates every full session, making `cline history` and the history picker snappy even with hundreds of sessions.
-- Updating the CLI no longer leaves you connected to a stale hub daemon. Incompatible versions are detected and replaced automatically, eliminating the "Unsupported hub schedule command" class of errors.
-- Schedules can now trigger on external events (webhooks, GitHub events, plugin-emitted signals) in addition to cron intervals, with deduplication, filtering, and retry policies.
-- Plugins can register automation event types that feed into the scheduling system, enabling custom triggers from any source.
-- Resuming a session automatically picks up any in-flight team runs without needing to remember or pass `--team-name`.
-- `providers.json` (which stores API keys and OAuth tokens) is now written with 0600 permissions, preventing other processes on the machine from reading it.
-- Models that emit `command` or `cmd` instead of `commands` (or `paths` instead of `path`) no longer fail. Common aliases are normalized before execution.
-
-## 0.0.4
-
-- Fix compiled binary spawning infinite hub daemon recursion loop
-
-## 0.0.3
-
-- Rewritten TUI from Ink to OpenTUI with streaming markdown, syntax-highlighted diffs, scrollable chat, and mouse support
-- Dialog system for model picker, tool approval, settings browser, session history, and onboarding
-- Interactive setup wizards: `cline connect`, `cline schedule`, `cline mcp`
-- Plan/Act mode toggle with system prompt and tool rebuilding on switch
-- Input autocomplete for slash commands and file mentions
-- Message queuing and steer messages during running turns
-- Platform-specific compiled binaries for macOS, Linux, and Windows (arm64 and x64)
-- npm trusted publishing via GitHub Actions OIDC
+### Changed
+
+- Polish `Notification` hook functionality
+
+## [2.9.0]
+
+### Added
+
+- Latency improvements for remote workspaces
+
+## [2.8.2]
+
+### Fixed
+- Use `kanban@latest` in `cline kanban` to always fetch the newest version
+
+## [2.8.1]
+
+### Added
+- Implement dynamic free model detection for Cline API
+- Add file read deduplication cache to prevent repeated reads
+- Add feature tips tooltip during thinking state
+
+### Fixed
+- Fix flaky CLI Enter-key handling across Windows/test environments
+- Replace error message when not logged in to Cline
+- Align ClineRulesToggleModal padding with ServersToggleModal
+- Skip WebP for GLM and Devstral models running through llama.cpp
+- Respect user-configured context window in LiteLLM getModel()
+- Honor explicit model IDs outside static catalog in W&B provider
+- Add missing Fireworks serverless models and pricing
+
+## [2.8.0]
+
+### Added
+
+- Added W&B Inference by CoreWeave as a new API provider with 17 models including DeepSeek-V3.1, Llama 4, and Qwen3-Coder
+- Added CLI TUI end-to-end test suite
+
+### Fixed
+
+- Claude Code: handle rate limit events, empty content arrays, error results, and unknown content types without crashing
+- CLI: `/q` and `/exit` slash commands now execute immediately on Enter without requiring the slash menu to be visible
+- CLI: slash command filtering now prioritizes exact and prefix matches over fuzzy matches
+
+## [2.7.0]
+
+### Added
+
+- Added MCP add shortcuts for stdio and HTTP servers
+- Added `--continue` for the current directory
+- Added `--auto-condense` flag for AI-powered context compaction
+- Added `--hooks-dir` flag for runtime hook injection
+- Enabled error autocapture
+- Prompt rules now include test verification guidance and make `CLI_RULES` language-agnostic
+
+### Fixed
+
+- Fixed remount behavior so TUI remounts only on width resize
+- Fixed startup prompt replay on resize remount
+- Fixed task flags so they are applied before the welcome TUI mounts
+
+### Changed
+
+- Hooks: reintroduced feature toggle
+
+## [2.6.1]
+
+### Added
+
+- Added GPT-5.4 models for ChatGPT subscription users
+- Hooks: Added a `Notification` hook for attention and completion boundaries
+- Added `--hooks-dir` CLI flag for runtime hook injection
+- Added `--auto-approve-all` CLI flag for interactive mode
+
+### Fixed
+
+- Handle streamable HTTP MCP reconnects more reliably
+
+## [2.6.0]
+
+### Added
+
+- Hook payloads now include `model.provider` and `model.slug`
+- Token/cost updates now happen immediately as usage chunks arrive, not after tool execution
+
+### Fixed
+
+- Improve subagent context compaction logic
+- Subagent stream retry delay increased to reduce noise from transient failures
+- State serialization errors are now caught and logged instead of crashing
+- Removed incorrect `max_tokens` from OpenRouter requests
+
+## [2.5.2]
+
+### Added
+
+- Added Windows PowerShell support for hooks (execution, resolution, and management), improving hook behavior on Windows for CLI and shared core workflows.
+
+### Fixed
+
+- Restored GPT-OSS native file editing for OpenAI-compatible models used through shared core tooling.
+- Improved OpenRouter context overflow error handling so auto-compaction triggers correctly for wrapped 400 errors.
+- Hardened checkpoint recovery by retrying nested git restore and preventing silent `.git_disabled` leftovers.
+- Added a User-Agent header for requests to the Cline back-end to improve request handling consistency.
+
+## [2.5.1]
+
+### Added
+
+- Expanded CLI markdown rendering support (headings, lists, blockquotes, fenced code blocks, links, and nested lists).
+
+### Fixed
+
+- Fixed CLI headless auth provider model metadata loading for Cline and Vercel AI Gateway by fetching model info from API with cache fallback.
+- Increased flaky CLI import test timeout on Windows CI to reduce intermittent test failures.
+
+## [2.5.0]
+
+### Added
+
+- Added Cline SDK API interface for programmatic access to Cline features and tools, enabling integration into custom applications.
+- Added Codex 5.3 model support
+
+### Fixed
+
+- Fix OpenAI Codex by setting `store` to `false`
+- Use `isLocatedInPath()` instead of string matching for path containment checks
+
+## [2.4.3]
+
+### Added
+
+- Add /q command to quit CLI
+- Fetch featured models from backend with local fallback
+
+### Fixed
+
+- Fix auth check for ACP mode
+- Fix Cline auth with ACP flag
+- Fix yolo mode to not persist yolo setting to disk
+
+## [2.4.2]
+
+### Added
+
+- Gemini-3.1 Pro Preview
+
+### Patch Changes
+
+- VSCode uses shared files for global, workspace and secret state.
+
+## [2.4.1]
+
+### Fixed
+
+- Fix infinite retry loop when write_to_file fails with missing content parameter. Provides progressive guidance to the model, escalating from suggestions to hard stops, with context window awareness to break the loop.
+
+## [2.4.0]
+
+### Added
+
+- Adding Anthropic Sonnet 4.6
+- Allows users to enter custom aws region when selecting bedrock as a provider in CLI
+- Keep reasoning rows visible when low-stakes tool groups start immediately after reasoning.
+- Restore reasoning trace visibility in chat and improve the thinking row UX so streamed reasoning is visible, then collapsible after completion.
+
+### Fixed
+
+- Banners now display immediately when opening the extension instead of requiring user interaction first
+- Resolved 17 security vulnerabilities including high-severity DoS issues in dependencies (body-parser, axios, qs, tar, and others)
+
+## [2.2.2]
+
+- Allows users to enter custom aws region when selecting bedrock as a provider
+- Prevent Parent Container Scrolling In Dropdowns
+
+## [2.2.1]
+
+- Added Minimax 2.5 Free Promo
+- Fixed Response chaining for OpenAI's Responses API
+
+## [2.2.0]
+
+### Added
+
+- Subagent: replace legacy subagents with the native `use_subagents` tool
+- Bundle `endpoints.json` support so packaged distributions can ship required endpoints out-of-the-box
+- Amazon Bedrock: support parallel tool calling
+- New "double-check completion" experimental feature to verify work before marking tasks complete
+- CLI: new task controls/flags including custom `--thinking` token budget and `--max-consecutive-mistakes` for yolo runs
+- Remote config: new UI/options (including connection/test buttons) and support for syncing deletion of remotely configured MCP servers
+- Vertex / Claude Code: add 1M context model options for Claude Opus 4.6
+- ZAI/GLM: add GLM-5
+
+### Fixed
+
+- CLI: handle stdin redirection correctly in CI/headless environments
+- CLI: preserve OAuth callback paths during auth redirects
+- VS Code Web: generate auth callback URLs via `vscode.env.asExternalUri` (OAuth callback reliability)
+- Terminal: surface command exit codes in results and improve long-running `execute_command` timeout behavior
+- UI: add loading indicator and fix `api_req_started` rendering
+- Task streaming: prevent duplicate streamed text rows after completion
+- API: preserve selected Vercel model when model metadata is missing
+- Telemetry: route PostHog networking through proxy-aware shared fetch and ensure telemetry flushes on shutdown
+- CI: increase Windows E2E test timeout to reduce flakiness
+
+### Changed
+
+- Settings/model UX: move "reasoning effort" into model configuration and expose it in settings
+- CLI provider selection: limit provider list to those remotely configured
+- UI: consolidate ViewHeader component/styling across views
+- Tools: add auto-approval support for `attempt_completion` commands
+- Remotely configured MCP server schema now supports custom headers
+
+## [2.1.0]
+
+### Minor Changes
+
+- 42ce100: Add Generate API Key on Hicap Provider selection
+
+### Patch Changes
+
+- 195294f: Add support for bundled endpoints.json in enterprise distributions. Extensions can now include a pre-configured endpoints.json file that automatically switches Cline to self-hosted mode. Includes packaging scripts for VSIX, NPM, and JetBrains plugins.
+- a1f2601: Replace the LiteLLM model list with a selector
+- 739d75a: Add Claude Code provider support for Claude Opus 4.6 and Sonnet 4.5 1M variants via both full model names and aliases (`opus[1m]`, `sonnet[1m]`), and align the `opus` alias with Opus 4.6.
+- 8440380: Add GitHub Actions workflow to build CLI from any commit for testing
+- b1a8db2: fix(cli): prevent hang when spawned without TTY
+- 7c87017: Add Claude Opus 4.6 model support
+- d116ac5: Supports rendering markdown table in chat view.
+- 6d8fb85: Fix CLI crashing in CI environments and with stdin redirection (e.g., `cline "prompt" < /dev/null`). Now checks both stdin and stdout TTY status before using Ink, and only errors on empty stdin when no prompt is provided.
+- 70a9904: Fix JetBrains sign-in regression by adding fallback for openExternal RPC
+- f440f3a: fix: use vscode.env.openExternal for auth in remote environments
+
+  Fixes OAuth authentication in VS Code Server and remote environments by routing browser URL opening through VS Code's native openExternal API instead of the npm 'open' package.
+
+- 70a9904: fix: use vscode.env.asExternalUri for auth callback URLs only in VS Code Web
+
+  Fixes OAuth callback redirect in VS Code Web (`code serve-web`, Codespaces) by using `vscode.env.asExternalUri()` to resolve the callback URI. This is gated behind a `vscode.env.uiKind === UIKind.Web` check so regular desktop VS Code continues to use the `vscode://` URI directly. The `getCallbackUrl` API now accepts a `path` parameter so the full callback URI (including route) is resolved correctly, and callers pass their path directly instead of appending after.
+
+- 5308ded: Updating script documentation and removing unnecessary continue on error
+- b514f18: Prevent duplicate streamed text rows when a partial text update arrives after the same text was already finalized.
+- 26391c9: Fix Bedrock model id
+- d19a877: Unify ViewHeader Styles Across All Views
+- 5dcaa8c: Add Vertex Claude Opus 4.6 1M model option and global endpoint support, and pass the 1M beta header for Vertex Claude requests.

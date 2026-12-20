@@ -1,4 +1,5 @@
 import * as vscode from "vscode"
+import { ExtensionRegistryInfo } from "@/registry"
 
 export interface TerminalInfo {
 	terminal: vscode.Terminal
@@ -24,7 +25,7 @@ export class TerminalRegistry {
 		const terminalOptions: vscode.TerminalOptions = {
 			cwd,
 			name: "Cline",
-			iconPath: new vscode.ThemeIcon("cline-icon"),
+			iconPath: new vscode.ThemeIcon(ExtensionRegistryInfo.icon),
 			env: {
 				CLINE_ACTIVE: "true",
 			},

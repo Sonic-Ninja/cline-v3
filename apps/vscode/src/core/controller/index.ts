@@ -1009,6 +1009,8 @@ export class Controller {
 
 	async clearTask() {
 		if (this.task) {
+			// This task is being permanently detached, including any pending resume ask.
+			this.task.taskState.abandoned = true
 			// Clear task settings cache when task ends
 			await this.stateManager.clearTaskSettings()
 		}

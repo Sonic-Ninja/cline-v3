@@ -1,476 +1,323 @@
-# CLI Development Guide
+# Cline CLI
 
-This guide covers everything you need to build and run the Cline CLI locally after cloning the repository. It includes setup instructions, a tech stack overview, and a walkthrough of the TUI architecture.
+The preserved CLI for the Sonic-Ninja/cline-v3 fork. Run Cline tasks directly from the terminal with the same underlying functionality as the VS Code extension.
 
-For CLI command reference and usage, see [DOC.md](./DOC.md) and [README.md](./README.md).
+## Features
+
+- **Reuses Core Codebase**: Shares the same Controller, Task, and API handling as the VS Code extension
+- **Terminal Output**: Displays Cline messages directly in your terminal with colored output
+- **Task History**: Access your task history from the command line
+- **Configurable**: Use custom configuration directories and working directories
+- **Image Support**: Attach images to your prompts using file paths or inline references
+
+> This fork packages `cline@2.18.0-legacy.1`. Upstream npm/Homebrew instructions can install the replacement harness; use the local tarball described in [README.md](./README.md).
 
 ## Prerequisites
 
-Install these before starting:
+- Node.js 22 (matching the repository `.nvmrc`)
+- npm
+- The shared extension and CLI dependencies installed with `npm run setup`
 
-1. [Bun](https://bun.sh) (v1.0.0+) - Package manager, runtime, and bundler
-2. [Zig](https://ziglang.org/download/) - Required by OpenTUI's native core. The `@opentui/core` package includes a Zig-compiled native binary that builds from source on install. Without Zig, `bun install` will fail for OpenTUI packages.
-3. Node.js 22+ - Required for some build tooling and test infrastructure
-
-Verify your setup:
-
-```bash
-bun --version    # should be >= 1.0.0
-zig version      # any recent stable release
-node --version   # should be >= 22
-```
-
-## First-Time Setup
+## Installation
 
 From the repository root:
 
 ```bash
-# Install all workspace dependencies (including native OpenTUI build)
-bun install
+# Install all dependencies first
+npm run setup
 
-# Build the SDK packages and CLI
-bun run build
+# Ensure protos are generated
+npm run generate
 
-# Run the CLI in dev mode (interactive)
-bun run cli
+# Build and link the CLI globally
+npm --prefix apps/cli run link
 ```
 
-That last command is a shortcut for `cd apps/cli && bun run dev`, which runs:
+## Usage
+
+### Interactive Mode (Default)
+
+When you run `cline` without any command, it launches an interactive welcome prompt:
 
 ```bash
-CLINE_BUILD_ENV=development bun --conditions=development ./src/index.ts
+# Launch interactive mode
+cline
+
+# Or run a task directly
+cline "Create a hello world function in Python"
+
+# With options
+cline -v --thinking "Analyze this codebase"
 ```
 
-### Linking for Global Access
+### Commands
 
-To use the CLI from anywhere on your system, first build the SDK packages, then link:
+#### `task` (alias: `t`)
+
+Run a new task with a prompt.
 
 ```bash
-# From the repo root -- build all workspace packages
-bun run build:sdk
-
-# Then link the CLI binary
-cd apps/cli
-bun link
+cline task "Create a hello world function in Python"
+cline t "Create a hello world function"
 ```
 
-The `build:sdk` step is required because `bun link` runs without the `--conditions=development` flag, so Bun resolves workspace packages (`@cline/llms`, `@cline/core`, etc.) via their `package.json` exports which point to `dist/`. Without the build, those dist files don't exist and you'll get "Cannot find module" errors.
+**Options:**
 
-After linking, you can run `cline` from any directory:
+| Option | Description |
+|--------|-------------|
+| `-a, --act` | Run in act mode |
+| `-p, --plan` | Run in plan mode |
+| `-y, --yolo` | Enable yolo mode (auto-approve actions) |
+| `-m, --model <model>` | Model to use for the task |
+| `-i, --images <paths...>` | Image file paths to include with the task |
+| `-v, --verbose` | Show verbose output including reasoning |
+| `-c, --cwd <path>` | Working directory for the task |
+| `--config <path>` | Path to Cline configuration directory |
+| `-t, --thinking` | Enable extended thinking (1024 token budget) |
+
+**Examples:**
 
 ```bash
-cline              # interactive mode
-cline "prompt"     # single-prompt mode
-cline auth         # authenticate a provider
+# Run in plan mode with verbose output
+cline task -p -v "Design a REST API"
+
+# Use a specific model with yolo mode
+cline task -m claude-sonnet-4-5-20250929 -y "Refactor this function"
+
+# Include images with your prompt
+cline task -i screenshot.png diagram.jpg "Fix the UI based on these images"
+
+# Or use inline image references in the prompt
+cline task "Fix the layout shown in @./screenshot.png"
+
+# Enable extended thinking for complex tasks
+cline task -t "Architect a microservices system"
+
+# Specify working directory
+cline task -c /path/to/project "Add unit tests"
 ```
 
-If you prefer to skip the build step, use `bun run dev` from `apps/cli/` instead -- it passes `--conditions=development` which resolves packages directly from source.
+#### `history` (alias: `h`)
 
-### Rebuilding After SDK Changes
-
-If you modify any package in `packages/` (shared, llms, agents, core, etc.), rebuild the SDK:
+List task history with pagination support.
 
 ```bash
-bun run build:sdk
+cline history
+cline h
 ```
 
-If you're using `bun run dev`, you don't need to rebuild after every SDK change -- dev mode resolves packages from source. But if you're using the linked `cline` binary, you do need to rebuild for changes to take effect.
+**Options:**
 
-## Monorepo Structure
+| Option | Description |
+|--------|-------------|
+| `-n, --limit <number>` | Number of tasks to show (default: 10) |
+| `-p, --page <number>` | Page number, 1-based (default: 1) |
+| `--config <path>` | Path to Cline configuration directory |
 
-```
-cline-sdk/
-  packages/           # SDK packages (published to npm)
-    shared/           # Contracts, schemas, path helpers, runtime utilities
-    llms/             # Provider settings, model catalogs, AI SDK handlers
-    agents/           # Stateless agent loop, tool orchestration, hooks
-    scheduler/        # Scheduled execution, concurrency control
-    core/             # Stateful orchestration, sessions, hub, storage, config
-    enterprise/       # Internal enterprise integrations (not published)
-  apps/
-    cli/              # This package - CLI host and TUI
-    code/             # Tauri + Next.js desktop app
-    vscode/           # VS Code extension
-    desktop/          # Desktop application
-    examples/         # Sample integrations
-  biome.json          # Linter and formatter config (Biome)
-```
-
-## Tech Stack
-
-| Layer | Technology | Purpose |
-|-------|-----------|---------|
-| Runtime | Bun | Package management, script execution, bundling |
-| Language | TypeScript (strict) | All source code |
-| CLI Framework | Commander.js | Argument parsing, subcommands |
-| TUI Renderer | OpenTUI (`@opentui/core`) | Native terminal rendering engine (Zig + C ABI) |
-| TUI Components | OpenTUI React (`@opentui/react`) | React 19 reconciler for declarative terminal UI |
-| TUI Dialogs | `@opentui-ui/dialog` | Modal dialog system (model picker, tool approval, etc.) |
-| Linter/Formatter | Biome | Code quality and formatting |
-| Testing | Vitest | Unit and E2E tests |
-| Logging | Pino | Runtime file logging |
-
-### Why OpenTUI?
-
-OpenTUI is a native terminal UI core written in Zig with TypeScript bindings. Compared to the previous terminal renderer, OpenTUI provides:
-
-- Native diff rendering with syntax highlighting
-- Streaming markdown rendering
-- Scrollable content areas
-- Mouse interaction (click, hover, drag-to-select, scroll)
-- Built-in clipboard support (OSC52)
-- Higher performance through native rendering
-
-OpenTUI exposes a C ABI from its Zig core. The `@opentui/core` package provides TypeScript bindings, and `@opentui/react` provides a React reconciler so you can write terminal UIs with JSX.
-
-## CLI Source Structure
-
-```
-apps/cli/src/
-  index.ts              # Entry point (shebang, signal handling)
-  main.ts               # CLI command definitions, argument parsing
-
-  runtime/
-    run-interactive.ts   # Interactive mode runtime (session lifecycle, event wiring)
-    run-agent.ts         # Single-prompt runtime
-    session-events.ts    # Event bridge types and pub/sub
-    active-runtime.ts    # Abort registry
-    tool-policies.ts     # Auto-approve toggle logic
-    prompt.ts            # System prompt and user input assembly
-    defaults.ts          # Default config values
-
-  tui/                   # Terminal UI (OpenTUI + React)
-    index.tsx            # Renderer entry point
-    root.tsx             # Provider tree, view routing, global keyboard
-    types.ts             # ChatEntry union, TuiProps, shared constants
-    interactive-config.ts  # Config data loading
-    interactive-welcome.ts # Welcome line, slash command resolution
-    components/          # Reusable UI components
-    contexts/            # React context providers
-    hooks/               # Custom React hooks
-    views/               # Full-screen view components
-    utils/               # TUI-specific utilities
-
-  session/               # Session state management
-  commands/              # CLI subcommands (auth, config, history, etc.)
-  connectors/            # Chat adapter bridges (Telegram, Slack, etc.)
-  utils/                 # Shared utilities
-  wizards/               # Interactive setup flows
-  logging/               # Pino logger adapter
-```
-
-## TUI Architecture
-
-The TUI lives at `src/tui/` and uses React with OpenTUI's reconciler. Every `.tsx` file in this directory uses a per-file JSX pragma:
-
-```tsx
-// @jsxImportSource @opentui/react
-```
-
-This tells TypeScript to use OpenTUI's JSX runtime instead of React DOM. The `tsconfig.json` sets `jsxImportSource: "@opentui/react"` globally, but the per-file pragma makes the intent explicit and avoids conflicts with any non-TUI React code.
-
-### Entry Point: `index.tsx`
-
-The TUI boots through `renderOpenTui()`:
-
-```tsx
-const renderer = await createCliRenderer({
-  exitOnCtrlC: false,    // We handle Ctrl+C ourselves
-  autoFocus: false,      // Prevents click-anywhere from stealing focus
-  enableMouseMovement: true,
-});
-
-const root = createRoot(renderer);
-root.render(<Root {...props} />);
-```
-
-The renderer returns `destroy()` and `waitUntilExit()` methods. The runtime calls `destroy()` on exit and awaits `waitUntilExit()` for cleanup.
-
-### Runtime Bridge: `run-interactive.ts`
-
-This file is the bridge between the SDK and the TUI. It:
-
-1. Creates a `SessionManager` via `createCliCore()`
-2. Sets up event subscriptions (agent events, pending prompts, team events)
-3. Passes callbacks to the TUI as props (`onSubmit`, `onAbort`, `onModelChange`, etc.)
-4. Manages session lifecycle (start, stop, restart, resume, compact)
-
-The TUI never talks to the SDK directly. All communication flows through the callback props defined in `TuiProps` (see `types.ts`).
-
-### Component Tree
-
-```
-Root (root.tsx)
-  DialogProvider                    # Modal dialog system
-    SessionProvider                 # Chat entries, running state, mode
-      EventBridgeProvider           # Subscribes to SDK events
-        View Router
-          HomeView                  # Welcome screen (before first prompt)
-          ChatView                  # Message list + input bar + status
-          OnboardingView            # First-run provider setup
-          ConfigView (dialog)       # Settings browser
-          HistoryView (dialog)      # Session history
-```
-
-### Context Providers
-
-Each context owns a slice of state. Components subscribe only to what they need.
-
-`SessionContext` - Core chat state:
-- `entries: ChatEntry[]` - All messages in the conversation
-- `isRunning` / `abortRequested` - Agent execution state
-- `mode` (plan/act), `autoApproveAll`, `hasSubmitted`
-- `lastTotalTokens`, `lastTotalCost`, `turnStartTime`
-
-`EventBridgeContext` - SDK event subscription:
-- Subscribes to `subscribeToEvents` prop once via useEffect
-- Forwards agent events to session context handlers via stable refs
-- Handles pending prompts, team events
-
-### Event Flow
-
-```
-SDK (AgentLoop)
-  --> AgentEvent emitted
-  --> subscribeToAgentEvents() fires
-  --> UIEventEmitter.emit("agent", event)
-  --> EventBridgeProvider receives event
-  --> useAgentEventHandlers processes event
-  --> SessionContext.entries updated
-  --> React re-renders affected components
-```
-
-### ChatEntry Type
-
-All messages in the conversation are represented as a discriminated union:
-
-```typescript
-type ChatEntry =
-  | { kind: "user"; text: string }
-  | { kind: "assistant_text"; text: string; streaming: boolean }
-  | { kind: "reasoning"; text: string; streaming: boolean }
-  | { kind: "tool_call"; toolName: string; inputSummary: string; ... }
-  | { kind: "error"; text: string }
-  | { kind: "status"; text: string }
-  | { kind: "team"; text: string }
-  | { kind: "user_submitted"; text: string; delivery?: "queue" | "steer" }
-  | { kind: "done"; tokens: number; cost: number; elapsed: string; iterations: number }
-```
-
-### Dialog System
-
-Dialogs use `@opentui-ui/dialog`. The pattern:
-
-```tsx
-import { useDialog } from "@opentui-ui/dialog/react";
-
-const dialog = useDialog();
-const result = await dialog.choice<string>({
-  style: { maxHeight: termHeight - 2 },
-  content: (ctx) => <MyDialogContent {...ctx} />,
-});
-```
-
-Dialog content components receive `resolve` and `dismiss` callbacks through the context. They use `useDialogKeyboard` for keyboard handling scoped to the dialog.
-
-Important gotcha: async data loading inside a dialog (via useEffect/useState) causes layout gaps between flex children in OpenTUI. Always fetch data before opening the dialog and pass it as props.
-
-### Key Components
-
-`components/input-bar.tsx` - Text input with submit handling:
-- Uncontrolled `<textarea>` with `key={inputKey}` for reset
-- `ref` callback wires `node.onSubmit` (React reconciler pattern)
-- Supports newlines (Shift+Enter) and autocomplete integration
-
-`components/chat-entry.tsx` - Renders a single ChatEntry based on its `kind`:
-- Markdown rendering for assistant text (`<markdown>`)
-- Diff rendering for file edits (`<diff>`)
-- Code highlighting for file reads (`<code>`)
-- Spinner for streaming states
-
-`components/status-bar.tsx` - Bottom status display:
-- Model name, context bar, token/cost
-- Plan/Act mode indicator
-- Workspace, branch, auto-approve state
-
-`components/tool-output.tsx` - Rich tool result rendering:
-- Unified diffs with syntax highlighting
-- Expandable/collapsible output sections
-- File read with line numbers
-
-`views/home-view.tsx` - Welcome screen with animated robot and centered input
-`views/chat-view.tsx` - Main conversation view (scrollbox + input + status)
-`views/onboarding-view.tsx` - First-run provider/model setup wizard
-
-### OpenTUI Elements
-
-OpenTUI provides these built-in elements (used like HTML tags in JSX):
-
-- `<box>` - Flexbox container (like `<div>`)
-- `<text>` - Text display (like `<span>`)
-- `<span>` - Inline text modifier (for coloring nested text)
-- `<scrollbox>` - Scrollable container
-- `<textarea>` - Multi-line text input
-- `<input>` - Single-line text input
-- `<select>` - List selection
-- `<code>` - Syntax-highlighted code block
-- `<diff>` - Unified/split diff viewer
-- `<markdown>` - Streaming markdown renderer
-
-Styling uses named terminal colors as props:
-
-```tsx
-<text fg="cyan">colored text</text>
-<box backgroundColor="gray" paddingX={1}>padded box</box>
-```
-
-Layout follows flexbox conventions: `flexDirection`, `flexGrow`, `flexShrink`, `gap`, `padding`, `margin`, etc.
-
-## Testing
+**Examples:**
 
 ```bash
-# Unit tests
-bun run test:unit
+# Show last 10 tasks (default)
+cline history
 
-# E2E tests
-bun run test:e2e
-bun run test:e2e:interactive
+# Show 20 tasks
+cline history -n 20
 
-# TUI-specific E2E tests (uses @microsoft/tui-test)
-bun run test:e2e:cli:tui
-
-# Type checking
-bun run typecheck
-
-# Lint and format
-cd ../.. && bun run fix   # auto-fix from repo root
+# Show page 2 with 5 tasks per page
+cline history -n 5 -p 2
 ```
 
-## Common Development Tasks
+#### `config`
 
-### Running in interactive mode
+Show current configuration including global and workspace state.
 
 ```bash
-bun run dev
+cline config
 ```
 
-### Testing onboarding flow
+**Options:**
 
-Use a temporary config directory to simulate a fresh install:
+| Option | Description |
+|--------|-------------|
+| `--config <path>` | Path to Cline configuration directory |
+
+#### `auth`
+
+Authenticate a provider and configure what model is used.
 
 ```bash
-bun run dev -- --interactive --config /tmp/cline-test
+cline auth
 ```
 
-Or set `CLINE_FORCE_ONBOARDING=1` to force the onboarding view regardless of existing config.
+**Options:**
 
-### Adding a new TUI component
+| Option | Description |
+|--------|-------------|
+| `-p, --provider <id>` | Provider ID for quick setup (e.g., openai-native, anthropic) |
+| `-k, --apikey <key>` | API key for the provider |
+| `-m, --modelid <id>` | Model ID to configure (e.g., gpt-4o, claude-sonnet-4-5-20250929) |
+| `-b, --baseurl <url>` | Base URL (optional, only for openai provider) |
+| `-v, --verbose` | Show verbose output |
+| `-c, --cwd <path>` | Working directory for the task |
+| `--config <path>` | Path to Cline configuration directory |
 
-1. Create a `.tsx` file in `src/tui/components/`
-2. Add the JSX pragma at the top: `// @jsxImportSource @opentui/react`
-3. Use OpenTUI elements (`<box>`, `<text>`, etc.) for layout
-4. Import and use in the parent view or root
-
-### Adding a new dialog
-
-1. Create a content component that receives `ChoiceContext<T>` props
-2. Use `useDialogKeyboard` for keyboard handling
-3. Call `resolve(value)` to return a result, `dismiss()` to cancel
-4. Open it from a hook or view: `const result = await dialog.choice<T>({ content: ... })`
-5. Fetch any async data before calling `dialog.choice()`, not inside the dialog
-
-### Adding a new slash command
-
-1. Define the command handler in `root.tsx` (in the slash command processing section)
-2. Add the command to the help dialog in `components/dialogs/help-dialog.tsx`
-3. Add autocomplete entry in `hooks/use-autocomplete.ts`
-
-### Debugging the TUI
+**Examples:**
 
 ```bash
-# Run with React DevTools (requires react-devtools-core@7)
-DEV=true bun run dev
+# Interactive authentication
+cline auth
 
-# In another terminal
-npx react-devtools@7
+# Quick setup with provider and API key
+cline auth -p anthropic -k sk-ant-xxxxx
+
+# Full quick setup with model
+cline auth -p openai-native -k sk-xxxxx -m gpt-4o
+
+# OpenAI-compatible provider with custom base URL
+cline auth -p openai -k your-api-key -b https://api.example.com/v1
 ```
 
-### Debugging the CLI process
+### Global Options
+
+These options are available for the default command (running a task directly):
+
+| Option | Description |
+|--------|-------------|
+| `-v, --verbose` | Show verbose output |
+| `-c, --cwd <path>` | Working directory |
+| `--config <path>` | Configuration directory |
+| `--thinking` | Enable extended thinking (1024 token budget) |
+
+## Development
+
+### Quick Start
 
 ```bash
-cd apps/cli
-CLINE_BUILD_ENV=development bun --conditions=development --inspect-brk=6499 ./src/index.ts
+# 1. Install extension, webview, and CLI dependencies, then generate shared types
+npm run setup
+npm run generate
+
+# 2. Build and link globally so you can run `cline` from anywhere
+npm --prefix apps/cli run link
+
+# 3. Test it
+cline --help
 ```
 
-Then attach VS Code or Chrome DevTools to `ws://127.0.0.1:6499`.
+### Scripts
 
-## OpenTUI Resources
+Run these from the repository root:
 
-- OpenTUI docs: https://opentui.com/docs/getting-started
-- Repository: https://github.com/anomalyco/opentui
-- Packages used by CLI:
-  - `@opentui/core` - Native renderer and built-in elements
-  - `@opentui/react` - React reconciler (`createRoot`, hooks)
-  - `@opentui-ui/dialog` - Dialog/modal system
-  - `opentui-spinner` - Spinner component
+| Script | Description |
+|--------|-------------|
+| `npm run setup` | Install extension, webview, and CLI dependencies |
+| `npm run build:cli` | Generate protos and build production CLI and SDK bundles |
+| `npm --prefix apps/cli run link` | Build and link the CLI globally |
+| `npm --prefix apps/cli run unlink` | Remove the global `cline` symlink |
+| `npm run dev:cli` | Rebuild bundles when source files change |
+| `npm run test:cli` | Run CLI and SDK unit tests |
+| `npm run verify:package` | Check the packed artifact in an independent consumer |
 
-## Publishing
+### Development Workflow
 
-The CLI is published as the `cline` wrapper package on npm with platform-specific binaries under `@cline/cli-*`. The release flow lives in the `publish-cli` skill (`.cline/skills/publish-cli/SKILL.md` at the repo root).
+1. Run `npm run generate` and `npm --prefix apps/cli run link` once.
+2. Start `npm run dev:cli` and edit files in `apps/cli/src/` or the shared `apps/vscode/src/` core.
+3. Run `cline` in another terminal to try changes.
+4. Run `npm run typecheck` and `npm run test:cli` before packaging. Watch mode rebuilds bundles; it does not run TypeScript checks or regenerate declarations.
+5. Run `npm --prefix apps/cli run unlink` when you no longer need the global link.
 
-From the `apps/cli` workspace:
+### Proto Generation
+
+The CLI uses proto-generated types for message passing (same as the VS Code extension). If you modify any `.proto` files, run:
 
 ```bash
-# Dry run for checking package size and build output
-bun publish --dry-run
-
-# Publish to npm (version bump required first)
-bun run release
+npm run generate
 ```
 
-See [DISTRIBUTION.md](./DISTRIBUTION.md) for details on how the CLI is packaged.
+This generates shared TypeScript files under `apps/vscode/src/generated/` and `apps/vscode/src/shared/proto/`. Do not regenerate them concurrently with a build.
 
-## Runtime ownership
+## Package
 
-- CLI renders runtime events and handles terminal UX.
-- Core owns agent creation, runtime composition, and session message persistence.
-- CLI does not directly instantiate `Agent` for chat/task execution.
-- CLI does not perform direct file/db message persistence in run/interactive paths.
-- CLI owns the user-instruction watcher (rules/workflows/skills) because prompt assembly uses rule context before session start; the watcher is disposed on all exit paths.
-- RPC runtime uses the same prompt resolver and accepts optional `rules` in runtime config (or `systemPrompt` when fully prebuilt by the caller).
+The fork package is private and uses a `-legacy` version suffix. Build it from the repository root and create a local installable tarball:
 
-### Connector runtime behavior
+```bash
+npm run build:cli
+npm --prefix apps/cli run package
+npm run verify:package
+```
 
-- Telegram final assistant replies are sent through Telegram entity payloads with raw-text fallback; Google Chat and WhatsApp use the shared connector runtime formatting path.
-- Assistant text streams incrementally into chat surfaces that use the shared runtime streaming path; Telegram sends final assistant replies after the turn completes.
-- Tool activity is summarized as compact start/error messages with short argument previews.
-- Required tool approvals are posted back into the chat thread and accept `Y` / `N` replies.
-- Google Chat serves its webhook at `/api/webhooks/gchat`; configure the Google Chat App URL as `<base-url>/api/webhooks/gchat`.
-- Webhook-based connectors are hosted through a shared CLI `node:http` server helper rather than `Bun.serve`.
-- WhatsApp serves its webhook at `/api/webhooks/whatsapp`; configure the Meta callback URL as `<base-url>/api/webhooks/whatsapp`.
+Use the resulting `apps/cli/dist/cline-2.18.0-legacy.1.tgz` for installation or fork release assets. Upstream npm and Homebrew releases do not preserve this fork's harness.
 
-## Logging adapter
+## Architecture
 
-`cline` uses a `pino`-backed adapter that targets the core `BasicLogger` contract:
+The CLI executable (`src/index.ts`) and SDK export (`src/exports.ts`) bundle the canonical controller, task engine, storage, and API implementations in `apps/vscode/src`. Each host supplies its own UI and host bridge adapters. Both bundles include the same shared task engine used by the v3 extension.
 
-- CLI runtime passes `logger` directly into local `@cline/core` sessions.
-- Hub-backed sessions include a serialized logger payload in `ChatStartSessionRequest.logger`; the runtime reconstructs the same `pino` settings and injects them into core.
-- Hosts can attach stable runtime logger bindings (for example `clientId`, `clientType`, `clientApp`) through `RuntimeLoggerConfig.bindings`.
+The CLI and SDK run the engine within the host process. Terminal adapters provide alternatives to VS Code APIs such as file dialogs and clipboard access. Host capabilities can differ; shared source does not imply every extension UI feature is available in the terminal or SDK.
 
-After login, OAuth credentials are persisted with `auth.expiresAt`, and `@cline/core` refreshes these tokens automatically during session turns. Provider auth and model settings should be changed through `cline auth`, the interactive config UI, or core provider-settings APIs rather than editing provider settings files directly.
+### Key Files
 
-On startup, `cline` also attempts a legacy settings import:
+| File | Purpose |
+|------|---------|
+| `src/index.ts` | Entry point, command definitions |
+| `src/components/App.tsx` | Main React Ink app |
+| `src/components/ChatView.tsx` | Task conversation UI |
+| `src/controllers/CliWebviewProvider.ts` | Bridges core messages to terminal output |
+| `src/vscode-context.ts` | Mock VS Code extension context for core compatibility |
+| `src/vscode-shim.ts` | Shims for VS Code APIs that core depends on |
+| `src/constants/colors.ts` | Terminal color definitions |
 
-- Source files: `<CLINE_DATA_DIR>/globalState.json` and `<CLINE_DATA_DIR>/secrets.json`
-- Target file: `<CLINE_DATA_DIR>/settings/providers.json` (or `CLINE_PROVIDER_SETTINGS_PATH`)
-- Existing providers in `providers.json` are never overwritten
-- Missing providers discovered in legacy files are merged into `providers.json`
-- Migrated provider entries are annotated with `tokenSource: "migration"`
+### React Ink
 
-Custom provider registry notes:
+The CLI uses [React Ink](https://github.com/vadimdemedes/ink) for its terminal UI. This lets us build the interface with React components that render to the terminal. Key patterns:
 
-- Provider runtime settings continue to persist in `<CLINE_DATA_DIR>/settings/providers.json`.
-- Providers in `providers.json` can opt into the OpenAI Responses API with `"protocol": "openai-responses"`; this routes the runtime through the OpenAI client while keeping the user-defined provider ID, base URL, and model catalog.
-- User-added OpenAI-compatible provider model catalogs are persisted in `<CLINE_DATA_DIR>/settings/models.json` (or alongside `CLINE_PROVIDER_SETTINGS_PATH`).
-- `models.json` stores model lists by provider ID and is loaded by the runtime provider actions.
-- Entries with only `models` extend an existing provider; entries with `provider` metadata register or override a custom provider.
+- Components in `src/components/` render terminal UI
+- Hooks in `src/hooks/` manage terminal-specific state (size, scrolling)
+- The `useStateSubscriber` hook subscribes to core state changes
+
+## Configuration
+
+The CLI stores its data in `~/.cline/data/` by default:
+
+- `globalState.json`: Global settings and state
+- `secrets.json`: API keys and secrets
+- `workspace/`: Workspace-specific state
+- `tasks/`: Task history and conversation data
+
+Override with the `--config` option or `CLINE_DIR` environment variable.
+
+## Troubleshooting
+
+### Build Errors
+
+If you encounter build errors:
+
+```bash
+# Make sure all deps are installed
+npm run setup
+
+# Regenerate proto types
+npm run generate
+
+# Then rebuild
+npm run build:cli
+```
+
+### "command not found: cline"
+
+The CLI isn't linked globally. Run:
+
+```bash
+npm --prefix apps/cli run link
+```
+
+### Changes Not Reflected
+
+If your code changes aren't showing up:
+
+1. Make sure watch mode is running (`npm run dev:cli`)
+2. Check for TypeScript errors in the watch output
+3. Try unlinking and relinking: `npm --prefix apps/cli run unlink && npm --prefix apps/cli run link`
+
+### Import Errors from Core
+
+The CLI imports from `@core/`, `@shared/`, etc. These paths are defined in `apps/cli/tsconfig.json` and resolve to the one shared source tree in `apps/vscode/src`. Run `npm run setup` and `npm run generate` from the repository root before building.

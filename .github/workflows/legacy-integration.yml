@@ -1,0 +1,42 @@
+name: Legacy extension, CLI, and SDK
+
+on:
+  pull_request:
+    branches: [integration/legacy-harness, legacy-extension-v3.89.2]
+  push:
+    branches: [integration/legacy-harness]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: "true"
+      DO_NOT_TRACK: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            apps/vscode/package-lock.json
+            apps/vscode/webview-ui/package-lock.json
+            apps/cli/package-lock.json
+      - name: Install the three product dependency sets
+        run: npm run setup
+      - name: Typecheck, test, build, package, and exercise the installed SDK
+        run: npm run verify
+      - name: Preserve build outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cline-legacy-artifacts
+          path: |
+            artifacts/
+            apps/cli/dist/*.tgz
+          if-no-files-found: ignore

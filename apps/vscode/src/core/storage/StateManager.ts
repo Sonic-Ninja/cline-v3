@@ -111,6 +111,7 @@ export class StateManager {
 	private persistenceTimeout: NodeJS.Timeout | null = null
 	private readonly PERSISTENCE_DELAY_MS = 500
 	private taskHistoryWatcher: FSWatcher | null = null
+	private agentConfigLoader?: AgentConfigLoader
 
 	// Callback for persistence errors
 	onPersistenceError?: (event: PersistenceErrorEvent) => void
@@ -133,6 +134,7 @@ export class StateManager {
 		if (StateManager.instance.isInitialized) {
 			throw new Error("StateManager has already been initialized.")
 		}
+		StateManager.instance.storage = storage
 
 		try {
 			await initializeDistinctId(storage)
@@ -151,7 +153,9 @@ export class StateManager {
 
 			StateManager.instance.isInitialized = true
 
-			await AgentConfigLoader.getInstance().ready()
+			StateManager.instance.agentConfigLoader = AgentConfigLoader.getInstance()
+			await StateManager.instance.agentConfigLoader.ready()
+			await StateManager.instance.agentConfigLoader.watch()
 		} catch (error) {
 			Logger.error("[StateManager] Failed to initialize:", error)
 			throw error
@@ -700,7 +704,7 @@ export class StateManager {
 			await this.persistPendingState()
 		}
 		// Clear all cached data and pending state
-		this.dispose()
+		await this.dispose()
 
 		// Reinitialize from the same storage context
 		await StateManager.initialize(this.storage)
@@ -714,15 +718,19 @@ export class StateManager {
 	/**
 	 * Dispose of the state manager
 	 */
-	private dispose(): void {
+	async dispose(): Promise<void> {
 		if (this.persistenceTimeout) {
 			clearTimeout(this.persistenceTimeout)
 			this.persistenceTimeout = null
 		}
 		// Close file watcher if active
 		if (this.taskHistoryWatcher) {
-			this.taskHistoryWatcher.close()
+			await this.taskHistoryWatcher.close()
 			this.taskHistoryWatcher = null
+		}
+		if (this.agentConfigLoader) {
+			await this.agentConfigLoader.dispose()
+			this.agentConfigLoader = undefined
 		}
 
 		this.pendingGlobalState.clear()

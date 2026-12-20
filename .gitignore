@@ -2,6 +2,7 @@ out
 dist
 dist-standalone
 node_modules
+artifacts/
 tmp
 .vscode-test/
 *.vsix

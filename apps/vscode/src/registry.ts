@@ -26,6 +26,10 @@ const ClineCommands = {
 	GenerateCommit: prefix + ".generateGitCommitMessage",
 	AbortCommit: prefix + ".abortGitCommitMessage",
 	ReconstructTaskHistory: prefix + ".reconstructTaskHistory",
+	ReviewReply: prefix + ".reviewComment.reply",
+	ReviewAddToChat: prefix + ".reviewComment.addToChat",
+	DevCreateTestTasks: prefix + ".dev.createTestTasks",
+	DevExpireMcpOAuthTokens: prefix + ".dev.expireMcpOAuthTokens",
 	// Jupyter Notebook commands
 	JupyterGenerateCell: prefix + ".jupyterGenerateCell",
 	JupyterExplainCell: prefix + ".jupyterExplainCell",
@@ -51,6 +55,12 @@ export const ExtensionRegistryInfo = {
 	publisher,
 	commands: ClineCommands,
 	views: ClineViewIds,
+	contexts: {
+		IsDevMode: prefix + ".isDevMode",
+		IsGeneratingCommit: prefix + ".isGeneratingCommit",
+	},
+	commentController: prefix + "-ai-review",
+	icon: prefix + "-icon",
 }
 
 export interface HostInfo {
