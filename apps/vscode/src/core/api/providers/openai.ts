@@ -27,6 +27,7 @@ interface OpenAiHandlerOptions extends CommonApiHandlerOptions {
 export class OpenAiHandler implements ApiHandler {
 	private options: OpenAiHandlerOptions
 	private client: OpenAI | undefined
+	private abortController?: AbortController
 
 	constructor(options: OpenAiHandlerOptions) {
 		this.options = options
@@ -93,8 +94,31 @@ export class OpenAiHandler implements ApiHandler {
 		return this.client
 	}
 
-	@withRetry()
 	async *createMessage(systemPrompt: string, messages: ClineStorageMessage[], tools?: ChatCompletionTool[]): ApiStream {
+		this.abortController?.abort()
+		const abortController = new AbortController()
+		this.abortController = abortController
+		try {
+			yield* this.createMessageWithSignal(systemPrompt, messages, tools, abortController.signal)
+		} finally {
+			abortController.abort()
+			if (this.abortController === abortController) {
+				this.abortController = undefined
+			}
+		}
+	}
+
+	abort(): void {
+		this.abortController?.abort()
+	}
+
+	@withRetry({ getAbortSignal: (handler: OpenAiHandler) => handler.abortController?.signal })
+	private async *createMessageWithSignal(
+		systemPrompt: string,
+		messages: ClineStorageMessage[],
+		tools: ChatCompletionTool[] | undefined,
+		signal: AbortSignal,
+	): ApiStream {
 		const client = this.ensureClient()
 		const modelId = this.options.openAiModelId ?? ""
 		const isDeepseekReasoner = modelId.includes("deepseek-reasoner")
@@ -133,16 +157,19 @@ export class OpenAiHandler implements ApiHandler {
 			reasoningEffort = requestedEffort === "none" ? undefined : (requestedEffort as ChatCompletionReasoningEffort)
 		}
 
-		const stream = await client.chat.completions.create({
-			model: modelId,
-			messages: openAiMessages,
-			temperature,
-			max_tokens: maxTokens,
-			reasoning_effort: reasoningEffort,
-			stream: true,
-			stream_options: { include_usage: true },
-			...getOpenAIToolParams(tools),
-		})
+		const stream = await client.chat.completions.create(
+			{
+				model: modelId,
+				messages: openAiMessages,
+				temperature,
+				max_tokens: maxTokens,
+				reasoning_effort: reasoningEffort,
+				stream: true,
+				stream_options: { include_usage: true },
+				...getOpenAIToolParams(tools),
+			},
+			{ signal },
+		)
 
 		const toolCallProcessor = new ToolCallProcessor()
 

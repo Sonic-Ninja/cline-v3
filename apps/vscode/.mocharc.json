@@ -4,6 +4,7 @@
 	],
 	"spec": [
 		"src/**/__tests__/*.ts",
+		"src/core/api/retry.test.ts",
 		"src/test/services/**/*.test.ts"
 	],
 	"require": [

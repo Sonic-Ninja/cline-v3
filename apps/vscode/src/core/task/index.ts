@@ -123,7 +123,12 @@ import {
 } from "./latency"
 import { MessageStateHandler } from "./message-state"
 import type { PresentationPriority } from "./presentation-types"
-import { StreamChunkCoordinator } from "./StreamChunkCoordinator"
+import {
+	StreamCancelledError,
+	StreamChunkCoordinator,
+	StreamIdleTimeoutError,
+	withStreamIdleTimeout,
+} from "./StreamChunkCoordinator"
 import { StreamResponseHandler } from "./StreamResponseHandler"
 import { TaskPresentationScheduler } from "./TaskPresentationScheduler"
 import { TaskState } from "./TaskState"
@@ -234,6 +239,8 @@ export class Task {
 	 */
 	private useNativeToolCalls = false
 	private streamHandler: StreamResponseHandler
+	private activeStreamCoordinator?: StreamChunkCoordinator
+	private activeStreamAbortController?: AbortController
 
 	private terminalExecutionMode: "vscodeTerminal" | "backgroundExec"
 
@@ -1541,17 +1548,23 @@ export class Task {
 		return true
 	}
 
-	async abortTask() {
+	async abortTask(options?: { skipResumePrompt?: boolean }) {
 		try {
 			// PHASE 1: Check if TaskCancel should run BEFORE any cleanup
 			// We must capture this state now because subsequent cleanup will
 			// clear the active work indicators that shouldRunTaskCancelHook checks
-			const shouldRunTaskCancelHook = await this.shouldRunTaskCancelHook()
+			const hadActiveStream = this.taskState.isStreaming || this.taskState.isWaitingForFirstChunk
+			const shouldRunTaskCancelHookPromise = this.shouldRunTaskCancelHook()
 
 			// PHASE 2: Set abort flag to prevent race conditions
 			// This must happen before canceling hooks so that hook catch blocks
 			// can properly detect the abort state
 			this.taskState.abort = true
+			// Wake both the Task pump and its provider read before waiting for hooks or
+			// iterator cleanup. Some providers never settle next() or return().
+			this.activeStreamAbortController?.abort()
+			await this.activeStreamCoordinator?.stop()
+			const shouldRunTaskCancelHook = (await shouldRunTaskCancelHookPromise) || hadActiveStream
 
 			// PHASE 3: Cancel any running hook execution
 			const activeHook = await this.getActiveHookExecution()
@@ -1619,10 +1632,15 @@ export class Task {
 					// Present the resume ask - this will show the resume button in the UI
 					// We don't await this because we want to set the abort flag immediately
 					// The ask will be waiting when the user decides to resume
-					this.ask(askType).catch((error) => {
-						// If ask fails (e.g., task was cleared), that's okay - just log it
-						Logger.log("[TaskCancel] Resume ask failed (task may have been cleared):", error)
-					})
+					// Stream failures create a replacement Task after saving history.
+					// An ask on this old instance would let an SDK consumer resume it
+					// before replacement, losing the response or ending the next turn.
+					if (!options?.skipResumePrompt && !this.taskState.abandoned) {
+						this.ask(askType).catch((error) => {
+							// If ask fails (e.g., task was cleared), that's okay - just log it
+							Logger.log("[TaskCancel] Resume ask failed (task may have been cleared):", error)
+						})
+					}
 				} catch (error) {
 					// TaskCancel hook failed - non-fatal, just log
 					Logger.error("[TaskCancel Hook] Failed (non-fatal):", error)
@@ -2031,7 +2049,13 @@ export class Task {
 		// ContextManager types its truncated output as Anthropic.MessageParam[], but the history it slices is the
 		// Cline-stored conversation history (ClineStorageMessage[]), so narrow it back for the provider boundary.
 		const truncatedConversationHistory = contextManagementMetadata.truncatedConversationHistory as ClineStorageMessage[]
-		const stream = this.api.createMessage(systemPrompt, truncatedConversationHistory, tools)
+		if (this.taskState.abort) {
+			throw new StreamCancelledError()
+		}
+		const stream = withStreamIdleTimeout(this.api.createMessage(systemPrompt, truncatedConversationHistory, tools), {
+			signal: this.activeStreamAbortController?.signal ?? new AbortController().signal,
+			onAbort: () => this.api.abort?.(),
+		})
 
 		const iterator = stream[Symbol.asyncIterator]()
 
@@ -2039,9 +2063,17 @@ export class Task {
 			// awaiting first chunk to see if it will throw an error
 			this.taskState.isWaitingForFirstChunk = true
 			const firstChunk = await iterator.next()
-			yield firstChunk.value
 			this.taskState.isWaitingForFirstChunk = false
+			if (!firstChunk.done) {
+				yield firstChunk.value
+			}
 		} catch (error) {
+			this.taskState.isWaitingForFirstChunk = false
+			// A timeout needs the same history-preserving pause as a mid-stream
+			// failure. User cancellation must never open a retry prompt or restart.
+			if (this.taskState.abort || error instanceof StreamIdleTimeoutError || error instanceof StreamCancelledError) {
+				throw error
+			}
 			const isContextWindowExceededError = checkContextWindowExceededError(error)
 			const { model, providerId } = this.getCurrentProviderInfo()
 			const clineError = ErrorService.get().toClineError(error, model.id, providerId)
@@ -2847,9 +2879,12 @@ export class Task {
 			// Track API call time for session statistics
 			Session.get().startApiCall()
 			let streamCoordinator: StreamChunkCoordinator | undefined
+			const streamAbortController = new AbortController()
+			this.activeStreamAbortController = streamAbortController
 
 			try {
 				streamCoordinator = new StreamChunkCoordinator(stream, {
+					onStop: () => streamAbortController.abort(),
 					onUsageChunk: (chunk) => {
 						this.streamHandler.setRequestId(chunk.id)
 						didReceiveUsageChunk = true
@@ -2865,11 +2900,16 @@ export class Task {
 						})
 					},
 				})
+				this.activeStreamCoordinator = streamCoordinator
 
 				let shouldInterruptStream = false
 
 				while (true) {
 					const chunk = await streamCoordinator.nextChunk()
+					if (this.taskState.abort) {
+						shouldInterruptStream = true
+						break
+					}
 					if (!chunk) {
 						break
 					}
@@ -2972,7 +3012,6 @@ export class Task {
 					}
 
 					if (this.taskState.abort) {
-						this.api.abort?.()
 						if (!this.taskState.abandoned) {
 							// only need to gracefully abort if this instance isn't abandoned (sometimes openrouter stream hangs, in which case this would affect future instances of cline)
 							await abortStream("user_cancelled")
@@ -3007,6 +3046,9 @@ export class Task {
 				}
 				// Flush any usage updates that were already executing/queued during streaming.
 				await usageChunkSideEffectsQueue
+				if (this.taskState.abort && !this.taskState.abandoned && !this.taskState.didFinishAbortingStream) {
+					await abortStream("user_cancelled")
+				}
 
 				if (!this.taskState.abort && !didFinalizeReasoningForUi) {
 					const finalReasoning = reasonsHandler.getCurrentReasoning()
@@ -3021,12 +3063,18 @@ export class Task {
 			} catch (error) {
 				await streamCoordinator?.stop()
 				// abandoned happens when extension is no longer waiting for the cline instance to finish aborting (error is thrown here when any function in the for loop throws due to this.abort)
-				if (!this.taskState.abandoned) {
+				if (this.taskState.abort || error instanceof StreamCancelledError) {
+					if (!this.taskState.abandoned && !this.taskState.didFinishAbortingStream) {
+						await abortStream("user_cancelled")
+					}
+				} else if (!this.taskState.abandoned) {
 					const clineError = ErrorService.get().toClineError(error, this.api.getModel().id)
 					const errorMessage = clineError.serialize()
 					const isStreamingSpendLimitError = clineError.isErrorType(ClineErrorType.SpendLimit)
-					// Auto-retry for streaming failures (skip for spend limit errors)
-					if (!isStreamingSpendLimitError && this.taskState.autoRetryAttempts < 3) {
+					const canAutomaticallyRetry = !isStreamingSpendLimitError && !(error instanceof StreamIdleTimeoutError)
+					// A stalled stream may already have executed tools. Preserve history
+					// and require an explicit resume instead of replaying side effects.
+					if (canAutomaticallyRetry && this.taskState.autoRetryAttempts < 3) {
 						this.taskState.autoRetryAttempts++
 
 						// Calculate exponential backoff for streaming failures: 2s, 4s, 8s
@@ -3052,7 +3100,7 @@ export class Task {
 								await this.controller.task.handleWebviewAskResponse("yesButtonClicked", "", [])
 							}
 						})
-					} else if (!isStreamingSpendLimitError && this.taskState.autoRetryAttempts >= 3) {
+					} else if (canAutomaticallyRetry && this.taskState.autoRetryAttempts >= 3) {
 						// Show error_retry with failed flag to indicate all retries exhausted
 						await this.say(
 							"error_retry",
@@ -3067,22 +3115,37 @@ export class Task {
 					}
 
 					// needs to happen after the say, otherwise the say would fail
-					this.abortTask() // if the stream failed, there's various states the task could be in (i.e. could have streamed some tools the user may have executed), so we just resort to replicating a cancel task
+					void this.abortTask({ skipResumePrompt: true }).catch((abortError) =>
+						Logger.error("Failed to abort task after a stream failure", abortError),
+					)
 
 					await abortStream("streaming_failed", errorMessage)
 					await this.reinitExistingTaskFromId(this.taskId)
 				}
 			} finally {
+				if (this.activeStreamCoordinator === streamCoordinator) {
+					this.activeStreamCoordinator = undefined
+				}
+				if (this.activeStreamAbortController === streamAbortController) {
+					this.activeStreamAbortController = undefined
+				}
 				this.taskState.isStreaming = false
+				this.taskState.isWaitingForFirstChunk = false
 				// End API call tracking for session statistics
 				Session.get().endApiCall()
 			}
 
 			// Finalize any remaining tool calls at the end of the stream
+			// abortStream already saved the terminal reason and partial history. Do
+			// not finalize again with undefined status (or post stale state after a
+			// replacement Task has been created for manual resume).
+			if (this.taskState.abort) {
+				throw new Error("Cline instance aborted")
+			}
 
 			// OpenRouter/Cline may not return token usage as part of the stream (since it may abort early), so we fetch after the stream is finished
 			// (updateApiReq below will update the api_req_started message with the usage details. we do this async so it updates the api_req_started message in the background)
-			if (!didReceiveUsageChunk) {
+			if (!didReceiveUsageChunk && !this.taskState.abort && !streamAbortController.signal.aborted) {
 				const apiStreamUsage = await this.api.getApiStreamUsage?.()
 				if (apiStreamUsage) {
 					taskMetrics.inputTokens += apiStreamUsage.inputTokens
@@ -3102,11 +3165,6 @@ export class Task {
 			await finalizeApiReqMsg()
 			await this.messageStateHandler.saveClineMessagesAndUpdateHistory()
 			await this.postStateToWebview()
-
-			// need to call here in case the stream was aborted
-			if (this.taskState.abort) {
-				throw new Error("Cline instance aborted")
-			}
 
 			// Stored the assistant API response immediately after the stream finishes in the same turn
 			// Check if the stream produced any content — either text or native tool calls.

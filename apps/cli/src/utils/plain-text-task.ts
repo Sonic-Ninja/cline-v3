@@ -11,7 +11,8 @@
 /* eslint-disable no-console */
 // Console output is intentional here for plain text mode
 
-import type { ClineMessage, ExtensionState } from "@shared/ExtensionMessage"
+import { randomUUID } from "node:crypto"
+import type { ClineApiReqInfo, ClineMessage, ExtensionState } from "@shared/ExtensionMessage"
 import { StringRequest } from "@shared/proto/cline/common"
 import type { Controller } from "@/core/controller"
 import { getRequestRegistry } from "@/core/controller/grpc-handler"
@@ -45,145 +46,211 @@ export interface PlainTextTaskOptions {
 export async function runPlainTextTask(options: PlainTextTaskOptions): Promise<boolean> {
 	const { controller, prompt, imageDataUrls, verbose, jsonOutput } = options
 
-	let completionResolve: (reason?: any) => void
-	let completionReject: (reason?: any) => void
-	const completionPromise = new Promise<string>((res, rej) => {
-		completionResolve = res
-		completionReject = rej
+	type Outcome =
+		| { success: true; text: string }
+		| { success: false; error: unknown }
+	let resolveCompletion!: (outcome: Outcome) => void
+	const completionPromise = new Promise<Outcome>((resolve) => {
+		resolveCompletion = resolve
 	})
+	let settled = false
+	const settle = (outcome: Outcome) => {
+		if (!settled) {
+			settled = true
+			resolveCompletion(outcome)
+		}
+	}
+	const fail = (error: unknown) => settle({ success: false, error })
 
-	let hasError = false
+	let resolveResumeReady!: () => void
+	const resumeReady = new Promise<void>((resolve) => {
+		resolveResumeReady = resolve
+	})
+	let loadingTask = false
+	let runStarted = false
+	let runCutoffTs = Date.now()
+	let completionText = ""
+	let retryPending = false
+	let lastStreamFailure: string | undefined
 	let hasEmittedTaskStarted = false
-	// Track which messages have been processed (by timestamp)
-	const processedMessages = new Map<number, string>()
-
+	const processedMessages = new Map<string, string>()
+	const historicalMessages = new Set<string>()
 	const isViewTaskOnly = Boolean(options.taskId) && !prompt
-
-	// When resuming a task, we need to ignore completion_result messages that existed
-	// before we sent our new prompt. This timestamp marks the cutoff - only completion
-	// results AFTER this time should trigger task completion.
-	const completionCutoffTs = Date.now()
+	const requestId = `cline-cli-plain-text-task-${randomUUID()}`
+	let timeout: ReturnType<typeof setTimeout> | undefined
 
 	const emitTaskStarted = () => {
-		if (hasEmittedTaskStarted) {
-			return
-		}
-
 		const taskId = controller.task?.taskId
-		if (!taskId) {
-			return
+		if (!hasEmittedTaskStarted && taskId) {
+			emitTaskStartedMessage(taskId, Boolean(jsonOutput))
+			hasEmittedTaskStarted = true
 		}
-
-		emitTaskStartedMessage(taskId, Boolean(jsonOutput))
-		hasEmittedTaskStarted = true
 	}
 
-	// Helper to process a message and track completion state
 	const processMessage = (message: ClineMessage) => {
-		const ts = message.ts || 0
-		if (message.partial || processedMessages.has(ts)) {
-			return
-		}
+		if (settled) return
+		const key = `${message.ts}:${message.type}:${message.say ?? message.ask}`
+		if (!runStarted) historicalMessages.add(key)
+		if (message.partial) return
 
-		// JSON mode: stream all messages to stdout (existing behavior)
+		// Request metadata can change in-place when a stream is cancelled or retried.
+		// Compare content too, while suppressing identical full-state replays.
+		const serialized = JSON.stringify(message)
+		if (processedMessages.get(key) === serialized) return
+		const firstObservation = !processedMessages.has(key)
+		processedMessages.set(key, serialized)
+		const current =
+			runStarted && message.ts >= runCutoffTs && !historicalMessages.has(key)
+		const viewingHistory = isViewTaskOnly && loadingTask
+		if (current) emitTaskStarted()
 		if (jsonOutput) {
-			process.stdout.write(JSON.stringify(message) + "\n")
-		} else {
+			process.stdout.write(serialized + "\n")
+		} else if (current || viewingHistory) {
 			handleMessageForPipeMode(message, verbose || false)
 		}
+		if (!current && !viewingHistory) return
 
-		processedMessages.set(ts, message.text ?? "")
-
-		// Check for completion (only on non-partial messages)
-		// When resuming a task, only consider completion_result messages that appeared
-		// AFTER we sent our resume message (ts > completionCutoffTs)
-		if (message.say === "completion_result" || message.ask === "completion_result") {
-			if (isViewTaskOnly || ts > completionCutoffTs) {
-				completionResolve()
+		if (message.say === "completion_result") {
+			completionText = message.text ?? ""
+		} else if (message.ask === "completion_result") {
+			// The final ask follows checkpoint saving and completion hooks. A preceding
+			// say is only result presentation, not a safe point to dispose the task.
+			settle({ success: true, text: message.text || completionText })
+		} else if (current) {
+			if (
+				message.ask === "api_req_failed" ||
+				message.ask === "mistake_limit_reached"
+			) {
+				fail(message.text || "Task recovery requires user input")
+			} else if (message.say === "error_retry") {
+				const retry = JSON.parse(message.text || "{}") as {
+					failed?: boolean
+					errorMessage?: string
+				}
+				if (retry.failed)
+					fail(retry.errorMessage || "Task recovery attempts exhausted")
+				else retryPending = true
+			} else if (message.say === "api_req_started") {
+				const request = JSON.parse(message.text || "{}") as ClineApiReqInfo
+				if (firstObservation) {
+					retryPending = false
+					lastStreamFailure = undefined
+				}
+				if (request.streamingFailedMessage) lastStreamFailure = request.streamingFailedMessage
+				if (request.cancelReason === "user_cancelled") fail("Task cancelled")
+			} else if (
+				message.ask === "resume_task" ||
+				message.ask === "resume_completed_task"
+			) {
+				if (!retryPending) fail(lastStreamFailure || "Task interrupted before completion")
+			} else if (
+				message.say === "error" &&
+				controller.stateManager.getGlobalSettingsKey("yoloModeToggled") &&
+				controller.task &&
+				controller.task.taskState.consecutiveMistakeCount >=
+					controller.stateManager.getGlobalSettingsKey("maxConsecutiveMistakes")
+			) {
+				// The legacy YOLO loop ends without a follow-up ask at its mistake limit.
+				fail(message.text || "Task mistake limit reached")
 			}
-		} else if (message.say === "error" || message.ask === "api_req_failed") {
-			completionReject(message.text ?? "message.say error || message.ask api_req_failed")
+			// Other say:error messages are tool/API diagnostics. The legacy loop may
+			// correct them or retry; only its terminal outcome determines our exit.
 		}
 	}
 
-	const requestId = "cline-cli-plain-text-task"
-	subscribeToState(
-		controller,
-		{},
-		async ({ stateJson }) => {
-			try {
-				const state = JSON.parse(stateJson) as ExtensionState
-				for (const message of state.clineMessages ?? []) {
-					processMessage(message)
+	const startAndWait = async (): Promise<Outcome> => {
+		await subscribeToState(
+			controller,
+			{},
+			async ({ stateJson }) => {
+				if (settled) return
+				try {
+					const state = JSON.parse(stateJson) as ExtensionState
+					const messages = state.clineMessages ?? []
+					for (const message of messages) processMessage(message)
+					const last = messages.at(-1)
+					if (
+						loadingTask &&
+						!last?.partial &&
+						controller.task?.taskId === options.taskId &&
+						(last?.ask === "resume_task" ||
+							last?.ask === "resume_completed_task")
+					) {
+						resolveResumeReady()
+						if (isViewTaskOnly && !settled)
+							fail("Task is not complete; provide a prompt to resume it")
+					}
+				} catch (error) {
+					fail(error)
 				}
-			} catch (error) {
-				if (jsonOutput) {
-					process.stdout.write(
-						JSON.stringify({ type: "error", message: error instanceof Error ? error.message : String(error) }) + "\n",
-					)
-				} else {
-					process.stderr.write(`Error: ${error instanceof Error ? error.message : String(error)}\n`)
-				}
-				completionReject(error)
-			}
-		},
-		requestId,
-	)
-
-	try {
-		// Either resume an existing task or start a new one
+			},
+			requestId,
+		)
+		if (settled) return completionPromise
 		if (options.taskId) {
-			// Load the existing task
-			await showTaskWithId(controller, StringRequest.create({ value: options.taskId }))
+			loadingTask = true
+			await showTaskWithId(
+				controller,
+				StringRequest.create({ value: options.taskId }),
+			)
+			if (settled) return completionPromise
 			emitTaskStarted()
-
-			// If a prompt was provided, send it as a message to the resumed task
+			// Loading is asynchronous in the legacy controller. Wait for its actual
+			// resume ask, not an arbitrary delay that can race disk I/O and lose input.
+			await Promise.race([resumeReady, completionPromise])
+			if (settled) return completionPromise
 			if (prompt && controller.task) {
-				// Wait a moment for the task to fully load
-				await new Promise((resolve) => setTimeout(resolve, 100))
-
-				// Send the prompt as a response to any pending ask, or as a new message
-				await controller.task.handleWebviewAskResponse("messageResponse", prompt)
+				runCutoffTs = Date.now()
+				runStarted = true
+				await controller.task.handleWebviewAskResponse(
+					"messageResponse",
+					prompt,
+				)
 			}
 		} else if (prompt) {
-			// Start a new task with the prompt
+			runCutoffTs = Date.now()
+			runStarted = true
 			await controller.initTask(prompt, imageDataUrls)
-			emitTaskStarted()
+			if (!settled) emitTaskStarted()
 		} else {
 			throw new Error("Either taskId or prompt must be provided")
 		}
+		return completionPromise
+	}
 
-		// Wait for task completion, with optional timeout only when explicitly configured
+	let outcome: Outcome
+	try {
 		if (options.timeoutSeconds) {
-			const timeoutMs = options.timeoutSeconds * 1000
-			const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error("Timeout")), timeoutMs))
-			await Promise.race([completionPromise, timeoutPromise])
-		} else {
-			await completionPromise
+			timeout = setTimeout(
+				() => fail(new Error("Timeout")),
+				options.timeoutSeconds * 1000,
+			)
 		}
+		// Completion never rejects before startup has been awaited. Racing also
+		// applies an explicit timeout to slow task loading, without extending it.
+		outcome = await Promise.race([startAndWait(), completionPromise])
 	} catch (error) {
-		const errMsg = error instanceof Error ? error.message : String(error)
-		if (jsonOutput) {
-			process.stdout.write(JSON.stringify({ type: "error", message: errMsg }) + "\n")
-		} else {
-			process.stderr.write(`Error: ${errMsg}\n`)
-		}
-		hasError = true
+		fail(error)
+		outcome = { success: false, error }
 	} finally {
+		if (timeout) clearTimeout(timeout)
 		getRequestRegistry().cancelRequest(requestId)
 	}
 
-	// non json mode outputs only the final complete message
-	// (it should be the completion_result message)
-	if (!jsonOutput && !verbose) {
-		const msg = Array.from(processedMessages.entries())
-			.sort(([aTs], [bTs]) => aTs - bTs)
-			.map(([_, msg]) => msg)
-			.at(-1)
-		process.stdout.write(msg + "\n")
+	if (!outcome.success) {
+		const errMsg =
+			outcome.error instanceof Error
+				? outcome.error.message
+				: String(outcome.error)
+		if (jsonOutput)
+			process.stdout.write(
+				JSON.stringify({ type: "error", message: errMsg }) + "\n",
+			)
+		else process.stderr.write(`Error: ${errMsg}\n`)
+	} else if (!jsonOutput && !verbose) {
+		process.stdout.write(outcome.text + "\n")
 	}
-
-	return !hasError
+	return outcome.success
 }
 
 /**

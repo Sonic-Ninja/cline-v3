@@ -221,7 +221,7 @@ describe("syncRemoteMcpServersToSettings", () => {
 			result.mcpServers["my-server"].remoteConfigured.should.equal(true)
 		})
 
-		it("should set McpHub isUpdatingFromRemoteConfig flag during write", async () => {
+		it("does not suppress watcher events from concurrent writers", async () => {
 			await writeSettings({})
 
 			const mockMcpHub = {
@@ -230,12 +230,7 @@ describe("syncRemoteMcpServersToSettings", () => {
 
 			await syncRemoteMcpServersToSettings([{ name: "test", url: "https://test.com" }], tempDir, mockMcpHub as any)
 
-			mockMcpHub.setIsUpdatingFromRemoteConfig.calledWith(true).should.be.true()
-			mockMcpHub.setIsUpdatingFromRemoteConfig.calledWith(false).should.be.true()
-
-			const calls = mockMcpHub.setIsUpdatingFromRemoteConfig.getCalls()
-			calls[0].args[0].should.equal(true)
-			calls[1].args[0].should.equal(false)
+			mockMcpHub.setIsUpdatingFromRemoteConfig.called.should.be.false()
 		})
 	})
 })

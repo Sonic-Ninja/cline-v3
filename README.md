@@ -74,6 +74,8 @@ The preserved reference branches are unchanged:
 
 Build verification is separate from a live-provider or editor-UI acceptance run. See `VALIDATION.md` for the exact checks completed for this integration.
 
+The [priority fixes and investigations](docs/legacy-priority-fixes.md) document the six maintenance areas, regression coverage, and remaining investigation work. See the [stream timeout policy](docs/legacy-streaming.md) for the idle deadline and manual recovery behavior.
+
 ## License
 
 Apache-2.0. Original Cline copyright and license notices are retained in `LICENSE` and packaged outputs.

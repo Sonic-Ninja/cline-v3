@@ -49,7 +49,6 @@ describe("McpHub.deleteServerRPC", () => {
 
 		hub = Object.create(McpHub.prototype) as McpHub
 		;(hub as any).getSettingsDirectoryPath = async () => tempDir
-		;(hub as any).isUpdatingClineSettings = false
 		;(hub as any).connections = [makeConnection("alpha"), makeConnection("beta")]
 		// clearOAuthForConnection touches the OAuth manager; stub it out.
 		sandbox.stub(hub as any, "clearOAuthForConnection").resolves()
@@ -91,31 +90,7 @@ describe("McpHub.deleteServerRPC", () => {
 		Object.keys(persisted.mcpServers).should.deepEqual(["beta"])
 	})
 
-	it("guards the write with isUpdatingClineSettings so the watcher skips its own event", async () => {
-		const clock = sandbox.useFakeTimers()
-		await writeSettings({ alpha: { type: "stdio", command: "a" }, beta: { type: "stdio", command: "b" } })
-
-		// Capture the flag at the moment the settings file is written.
-		let flagDuringWrite: boolean | undefined
-		const realWriteFile = fs.writeFile.bind(fs)
-		sandbox.stub(fs, "writeFile").callsFake((...args: unknown[]) => {
-			flagDuringWrite = (hub as any).isUpdatingClineSettings
-			return (realWriteFile as (...a: unknown[]) => Promise<void>)(...args)
-		})
-
-		await hub.deleteServerRPC("alpha")
-
-		// True during the write and still true immediately after (cleared on a timer).
-		flagDuringWrite!.should.be.true()
-		;(hub as any).isUpdatingClineSettings.should.be.true()
-
-		// The flag is cleared on a 300ms timer so external edits resume.
-		clock.tick(300)
-		;(hub as any).isUpdatingClineSettings.should.be.false()
-	})
-
-	it("throws and still clears the guard when the server is not found", async () => {
-		const clock = sandbox.useFakeTimers()
+	it("throws without changing settings when the server is not found", async () => {
 		await writeSettings({ beta: { type: "stdio", command: "b" } })
 
 		let threw: Error | undefined
@@ -127,7 +102,6 @@ describe("McpHub.deleteServerRPC", () => {
 		;(threw === undefined).should.be.false()
 		threw!.message.should.match(/not found in MCP configuration/)
 
-		clock.tick(300)
-		;(hub as any).isUpdatingClineSettings.should.be.false()
+		Object.keys(JSON.parse(await fs.readFile(settingsPath, "utf8")).mcpServers).should.deepEqual(["beta"])
 	})
 })

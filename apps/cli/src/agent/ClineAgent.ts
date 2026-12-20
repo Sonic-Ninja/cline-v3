@@ -52,6 +52,7 @@ import { FileEditProvider } from "@/integrations/editor/FileEditProvider"
 import { openAiCodexOAuthManager } from "@/integrations/openai-codex/oauth"
 import { StandaloneTerminalManager } from "@/integrations/terminal/index.js"
 import { AuthService } from "@/services/auth/AuthService.js"
+import { ErrorService } from "@/services/error/ErrorService"
 import { Logger } from "@/shared/services/Logger.js"
 import type { Mode } from "@/shared/storage/types"
 import { openExternal } from "@/utils/env"
@@ -109,6 +110,7 @@ export class ClineAgent implements acp.Agent {
 	private readonly options: ClineAgentOptions
 	private readonly ctx: CliContextResult
 	private initializedStateManager?: StateManager
+	private initializedErrorService?: ErrorService
 
 	/** Map of active sessions by session ID */
 	public readonly sessions: Map<string, ClineAcpSession> = new Map()
@@ -191,6 +193,17 @@ export class ClineAgent implements acp.Agent {
 		this.initializeHostProvider(this.clientCapabilities, connection)
 		await ClineEndpoint.initialize(this.ctx.EXTENSION_DIR)
 		this.initializedStateManager = await StateManager.initialize(this.ctx.storageContext)
+		// The shared Task error/recovery path requires this service in embedded SDK
+		// processes as well as the CLI. Only dispose a service this agent owns.
+		try {
+			if (!ErrorService.isInitialized()) {
+				this.initializedErrorService = await ErrorService.initialize()
+			}
+		} catch (error) {
+			await this.initializedStateManager.dispose()
+			this.initializedStateManager = undefined
+			throw error
+		}
 
 		return {
 			protocolVersion: PROTOCOL_VERSION,
@@ -508,31 +521,44 @@ export class ClineAgent implements acp.Agent {
 		this.pendingPrompts.set(params.sessionId, pendingPrompt)
 
 		let subscribedTask: typeof controller.task
-		let messageQueue = Promise.resolve()
+		let unsubscribeTask: (() => void) | undefined
+		cleanupFunctions.push(() => unsubscribeTask?.())
 		const subscribeToTask = (replayMessages: boolean) => {
 			const task = controller.task
-			if (!task || task === subscribedTask) return
+			if (task === subscribedTask) return
+			unsubscribeTask?.()
+			unsubscribeTask = undefined
 			subscribedTask = task
+			if (!task) return
+			// A detached task may still be awaiting a client permission response.
+			// Its queue must not hold the replacement task's recovery ask hostage.
+			let messageQueue = Promise.resolve()
+			const isCurrentTask = () =>
+				!pendingPrompt.cancelled &&
+				controller.task === task &&
+				subscribedTask === task &&
+				this.pendingPrompts.get(params.sessionId) === pendingPrompt
 			const onClineMessagesChanged = (change: ClineMessageChange) => {
 				// Capture the current text before later streaming events mutate the message.
 				const snapshot = { ...change, message: change.message ? { ...change.message } : undefined }
 				messageQueue = messageQueue
 					.then(async () => {
-						if (promptResolved.value || pendingPrompt.cancelled) return
+						if (promptResolved.value || !isCurrentTask()) return
 						await this.handleClineMessagesChanged(
 							params.sessionId,
 							sessionState,
 							snapshot,
 							(response) => {
-								if (!pendingPrompt.cancelled) resolvePrompt(response)
+								if (isCurrentTask()) resolvePrompt(response)
 							},
 							promptResolved,
+							isCurrentTask,
 						)
 					})
 					.catch((error) => Logger.debug("[ClineAgent] Error handling clineMessagesChanged:", error))
 			}
 			task.messageStateHandler.on("clineMessagesChanged", onClineMessagesChanged)
-			cleanupFunctions.push(() => task.messageStateHandler.off("clineMessagesChanged", onClineMessagesChanged))
+			unsubscribeTask = () => task.messageStateHandler.off("clineMessagesChanged", onClineMessagesChanged)
 			if (replayMessages) {
 				const messages = task.messageStateHandler.getClineMessages()
 				for (const message of messages) {
@@ -540,6 +566,10 @@ export class ClineAgent implements acp.Agent {
 				}
 			}
 		}
+		// The legacy core replaces the Task after a failed stream. Subscribe before
+		// initialization so the replacement's resume ask settles this prompt, while
+		// historical messages loaded with a `set` event are not replayed as new work.
+		cleanupFunctions.push(controller.onTaskChanged(() => subscribeToTask(true)))
 
 		try {
 			// Extract text content from prompt
@@ -644,6 +674,7 @@ export class ClineAgent implements acp.Agent {
 		change: ClineMessageChange,
 		resolvePrompt: (response: acp.PromptResponse) => void,
 		promptResolved: { value: boolean },
+		isCurrentTask: () => boolean,
 	): Promise<void> {
 		Logger.debug("[ClineAgent] handleClineMessagesChanged:", change)
 		try {
@@ -651,7 +682,8 @@ export class ClineAgent implements acp.Agent {
 				case "add":
 					// Process the newly added message
 					if (change.message) {
-						await this.processMessageWithDelta(sessionId, sessionState, change.message)
+						await this.processMessageWithDelta(sessionId, sessionState, change.message, isCurrentTask)
+						if (!isCurrentTask()) return
 						this.checkMessageForPromptResolution(change.message, resolvePrompt, promptResolved)
 					}
 					break
@@ -659,7 +691,8 @@ export class ClineAgent implements acp.Agent {
 				case "update":
 					// Process the updated message (streaming updates)
 					if (change.message) {
-						await this.processMessageWithDelta(sessionId, sessionState, change.message)
+						await this.processMessageWithDelta(sessionId, sessionState, change.message, isCurrentTask)
+						if (!isCurrentTask()) return
 						// Also check for prompt resolution on updates - message may have transitioned from partial to complete
 						this.checkMessageForPromptResolution(change.message, resolvePrompt, promptResolved)
 					}
@@ -752,6 +785,9 @@ export class ClineAgent implements acp.Agent {
 			}
 
 			// Respond to Cline's ask based on the permission result
+			if (pendingPrompt?.cancelled || this.pendingPrompts.get(sessionId) !== pendingPrompt || controller.task !== task) {
+				return
+			}
 			if (result.cancelled) {
 				// Cancellation - reject the operation
 				await task.handleWebviewAskResponse("noButtonClicked")
@@ -833,6 +869,7 @@ export class ClineAgent implements acp.Agent {
 		sessionId: string,
 		sessionState: AcpSessionState,
 		message: ClineMessageType,
+		isCurrentTask: () => boolean,
 	): Promise<void> {
 		const messageKey = message.ts
 		const lastText = this.partialMessageLastContent.get(messageKey) || ""
@@ -890,6 +927,7 @@ export class ClineAgent implements acp.Agent {
 					sessionUpdate,
 					content: { type: "text", text: needsNewline ? `\n${textDelta}` : textDelta },
 				})
+				if (!isCurrentTask()) return
 			}
 
 			// Track what we've sent (use extracted text, not raw JSON)
@@ -906,6 +944,7 @@ export class ClineAgent implements acp.Agent {
 			// Send all updates produced by the translator
 			for (const update of result.updates) {
 				await this.emitSessionUpdate(sessionId, update)
+				if (!isCurrentTask()) return
 			}
 
 			// Track the toolCallId for this message so subsequent updates reuse it
@@ -919,6 +958,7 @@ export class ClineAgent implements acp.Agent {
 				// Handle the permission request asynchronously
 				// This will request permission from the client and respond to Cline
 				await this.handlePermissionRequest(sessionId, sessionState, message, result.permissionRequest)
+				if (!isCurrentTask()) return
 			}
 
 			// Track text content for this message (in case of future updates)
@@ -1173,6 +1213,10 @@ export class ClineAgent implements acp.Agent {
 
 		// The agent that initialized the shared runtime owns its persistent watcher.
 		// Failed or never-initialized agents must not tear down another agent's state.
+		if (this.initializedErrorService) {
+			await this.initializedErrorService.dispose()
+			this.initializedErrorService = undefined
+		}
 		if (this.initializedStateManager) {
 			await this.initializedStateManager.flushPendingState()
 			await this.initializedStateManager.dispose()

@@ -36,6 +36,10 @@ export class ErrorService {
 		return ErrorService.instance
 	}
 
+	public static isInitialized(): boolean {
+		return ErrorService.instance !== null
+	}
+
 	constructor(provider: IErrorProvider) {
 		this.provider = provider
 	}
@@ -92,5 +96,8 @@ export class ErrorService {
 	 */
 	public async dispose(): Promise<void> {
 		await this.provider.dispose()
+		if (ErrorService.instance === this) {
+			ErrorService.instance = null
+		}
 	}
 }

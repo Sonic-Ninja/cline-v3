@@ -51,6 +51,7 @@ export async function createOpenRouterStream(
 	openRouterProviderSorting?: string,
 	tools?: Array<ChatCompletionTool>,
 	enableParallelToolCalling?: boolean,
+	signal?: AbortSignal,
 ) {
 	// Convert Anthropic messages to OpenAI format
 	let openAiMessages: OpenAI.Chat.ChatCompletionMessageParam[] = [
@@ -213,7 +214,7 @@ export async function createOpenRouterStream(
 	}
 
 	// @ts-expect-error-next-line
-	const stream = await client.chat.completions.create(requestPayload)
+	const stream = await client.chat.completions.create(requestPayload, { signal })
 
 	return stream
 }

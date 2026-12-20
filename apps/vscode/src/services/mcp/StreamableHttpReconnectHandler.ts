@@ -6,7 +6,9 @@ import { Logger } from "@/shared/services/Logger"
  */
 export interface ReconnectCallbacks {
 	/** Returns the current connection object, or undefined if it no longer exists */
-	findConnection: () => { server: { status: string; disabled?: boolean; uid?: string } } | undefined
+	findConnection: () => { server: { status: string; disabled?: boolean; uid?: string; oauthAuthStatus?: string } } | undefined
+	/** Atomically reconcile teardown + reconnect against concurrent user changes. */
+	reconnect?: () => Promise<void>
 	/** Tears down the existing connection */
 	deleteConnection: () => Promise<void>
 	/** Establishes a new connection */
@@ -15,10 +17,8 @@ export interface ReconnectCallbacks {
 	notifyWebviewOfServerChanges: () => Promise<void>
 	/** Appends an error message to the connection's server object */
 	appendErrorMessage: (connection: { server: { status: string } }, message: string) => void
-	/** Removes the server key from the global registry */
-	deleteServerKey: (uid: string) => void
 	/** Awaitable delay — injected so tests can substitute a zero-delay or fake timer */
-	delay: (ms: number) => Promise<void>
+	delay: (ms: number, signal?: AbortSignal) => Promise<void>
 }
 
 /**
@@ -51,6 +51,7 @@ export const DEFAULT_RECONNECT_CONFIG: ReconnectConfig = {
  */
 export class StreamableHttpReconnectHandler {
 	private attempts = 0
+	private readonly cancellation = new AbortController()
 	private readonly serverName: string
 	private readonly config: ReconnectConfig
 	private readonly callbacks: ReconnectCallbacks
@@ -59,6 +60,28 @@ export class StreamableHttpReconnectHandler {
 		this.serverName = serverName
 		this.callbacks = callbacks
 		this.config = config
+	}
+
+	get name(): string {
+		return this.serverName
+	}
+
+	get isCancelled(): boolean {
+		return this.cancellation.signal.aborted
+	}
+
+	dispose(): void {
+		this.cancellation.abort()
+	}
+
+	private async wait(ms: number): Promise<boolean> {
+		try {
+			await this.callbacks.delay(ms, this.cancellation.signal)
+			return !this.cancellation.signal.aborted
+		} catch (error) {
+			if (this.cancellation.signal.aborted) return false
+			throw error
+		}
 	}
 
 	/** Number of consecutive reconnect attempts so far */
@@ -78,7 +101,7 @@ export class StreamableHttpReconnectHandler {
 		Logger.error(`Transport error for "${this.serverName}":`, error)
 
 		const connection = this.callbacks.findConnection()
-		if (!connection) {
+		if (!connection || this.cancellation.signal.aborted || connection.server.oauthAuthStatus === "unauthenticated") {
 			return
 		}
 
@@ -94,7 +117,6 @@ export class StreamableHttpReconnectHandler {
 					`exhausted for "${this.serverName}". Server marked as disconnected.`,
 			)
 			connection.server.status = "disconnected"
-			this.callbacks.deleteServerKey(connection.server.uid || this.serverName)
 			this.callbacks.appendErrorMessage(connection, error instanceof Error ? error.message : `${error}`)
 			await this.callbacks.notifyWebviewOfServerChanges()
 			return
@@ -112,11 +134,16 @@ export class StreamableHttpReconnectHandler {
 		connection.server.status = "connecting"
 		await this.callbacks.notifyWebviewOfServerChanges()
 
-		await this.callbacks.delay(initialDelay)
+		if (!(await this.wait(initialDelay))) return
 
 		// Verify connection still exists and hasn't been replaced during the delay
 		const currentConnection = this.callbacks.findConnection()
-		if (!currentConnection || currentConnection !== connection) {
+		if (
+			!currentConnection ||
+			currentConnection !== connection ||
+			currentConnection.server.disabled ||
+			currentConnection.server.oauthAuthStatus === "unauthenticated"
+		) {
 			return
 		}
 
@@ -124,11 +151,17 @@ export class StreamableHttpReconnectHandler {
 		// We loop here instead of relying on the new transport's onerror because
 		// connectToServer() may throw before a new transport/error-handler is
 		// established, which would silently break the retry chain.
-		await this.callbacks.deleteConnection()
+		if (!this.callbacks.reconnect) await this.callbacks.deleteConnection()
 
-		while (this.attempts <= this.config.maxAttempts) {
+		while (this.attempts <= this.config.maxAttempts && !this.cancellation.signal.aborted) {
 			try {
-				await this.callbacks.connectToServer()
+				if (this.callbacks.reconnect) await this.callbacks.reconnect()
+				else await this.callbacks.connectToServer()
+				if (
+					this.cancellation.signal.aborted ||
+					this.callbacks.findConnection()?.server.oauthAuthStatus === "unauthenticated"
+				)
+					return
 				Logger.log(`StreamableHTTP reconnect succeeded for "${this.serverName}"`)
 				this.attempts = 0
 				return
@@ -141,7 +174,7 @@ export class StreamableHttpReconnectHandler {
 						`StreamableHTTP retrying reconnect ${this.attempts}/${this.config.maxAttempts} ` +
 							`for "${this.serverName}" in ${retryDelay / 1000}s...`,
 					)
-					await this.callbacks.delay(retryDelay)
+					if (!(await this.wait(retryDelay))) return
 				} else {
 					break
 				}
@@ -157,7 +190,6 @@ export class StreamableHttpReconnectHandler {
 		const exhaustedConnection = this.callbacks.findConnection()
 		if (exhaustedConnection) {
 			exhaustedConnection.server.status = "disconnected"
-			this.callbacks.deleteServerKey(exhaustedConnection.server.uid || this.serverName)
 			this.callbacks.appendErrorMessage(exhaustedConnection, error instanceof Error ? error.message : `${error}`)
 		}
 		await this.callbacks.notifyWebviewOfServerChanges()

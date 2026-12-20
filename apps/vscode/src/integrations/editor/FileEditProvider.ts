@@ -105,7 +105,7 @@ export class FileEditProvider extends DiffViewProvider {
 	}
 
 	protected async saveDocument(): Promise<Boolean> {
-		if (!this.absolutePath || !this.documentContent) {
+		if (!this.absolutePath || this.documentContent === undefined) {
 			return false
 		}
 

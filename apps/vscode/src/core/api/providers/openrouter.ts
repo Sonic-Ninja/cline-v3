@@ -28,6 +28,7 @@ interface OpenRouterHandlerOptions extends CommonApiHandlerOptions {
 export class OpenRouterHandler implements ApiHandler {
 	private options: OpenRouterHandlerOptions
 	private client: OpenAI | undefined
+	private abortController?: AbortController
 	lastGenerationId?: string
 
 	constructor(options: OpenRouterHandlerOptions) {
@@ -55,8 +56,31 @@ export class OpenRouterHandler implements ApiHandler {
 		return this.client
 	}
 
-	@withRetry()
 	async *createMessage(systemPrompt: string, messages: ClineStorageMessage[], tools?: OpenAITool[]): ApiStream {
+		this.abortController?.abort()
+		const abortController = new AbortController()
+		this.abortController = abortController
+		try {
+			yield* this.createMessageWithSignal(systemPrompt, messages, tools, abortController.signal)
+		} finally {
+			abortController.abort()
+			if (this.abortController === abortController) {
+				this.abortController = undefined
+			}
+		}
+	}
+
+	abort(): void {
+		this.abortController?.abort()
+	}
+
+	@withRetry({ getAbortSignal: (handler: OpenRouterHandler) => handler.abortController?.signal })
+	private async *createMessageWithSignal(
+		systemPrompt: string,
+		messages: ClineStorageMessage[],
+		tools: OpenAITool[] | undefined,
+		signal: AbortSignal,
+	): ApiStream {
 		const client = this.ensureClient()
 		this.lastGenerationId = undefined
 
@@ -70,6 +94,7 @@ export class OpenRouterHandler implements ApiHandler {
 			this.options.openRouterProviderSorting,
 			tools,
 			this.options.enableParallelToolCalling,
+			signal,
 		)
 
 		let didOutputUsage = false
@@ -174,18 +199,18 @@ export class OpenRouterHandler implements ApiHandler {
 
 		// Fallback to generation endpoint if usage chunk not returned
 		if (!didOutputUsage) {
-			const apiStreamUsage = await this.getApiStreamUsage()
+			const apiStreamUsage = await this.getApiStreamUsage(signal)
 			if (apiStreamUsage) {
 				yield apiStreamUsage
 			}
 		}
 	}
 
-	async getApiStreamUsage(): Promise<ApiStreamUsageChunk | undefined> {
+	async getApiStreamUsage(signal = this.abortController?.signal): Promise<ApiStreamUsageChunk | undefined> {
 		if (this.lastGenerationId) {
-			await setTimeoutPromise(500) // FIXME: necessary delay to ensure generation endpoint is ready
 			try {
-				const generationIterator = this.fetchGenerationDetails(this.lastGenerationId)
+				await setTimeoutPromise(500, undefined, { signal }) // Allow the generation endpoint to become ready.
+				const generationIterator = this.fetchGenerationDetails(this.lastGenerationId, signal)
 				const generation = (await generationIterator.next()).value
 				// Logger.log("OpenRouter generation details:", generation)
 				return {
@@ -205,8 +230,15 @@ export class OpenRouterHandler implements ApiHandler {
 		return undefined
 	}
 
-	@withRetry({ maxRetries: 4, baseDelay: 250, maxDelay: 1000, retryAllErrors: true })
-	async *fetchGenerationDetails(genId: string) {
+	@withRetry({
+		maxRetries: 4,
+		baseDelay: 250,
+		maxDelay: 1000,
+		retryAllErrors: true,
+		getAbortSignal: (handler: OpenRouterHandler, args) =>
+			(args[1] as AbortSignal | undefined) ?? handler.abortController?.signal,
+	})
+	async *fetchGenerationDetails(genId: string, signal = this.abortController?.signal) {
 		// Logger.log("Fetching generation details for:", genId)
 		try {
 			const response = await axios.get(`https://openrouter.ai/api/v1/generation?id=${genId}`, {
@@ -215,6 +247,7 @@ export class OpenRouterHandler implements ApiHandler {
 				},
 				timeout: 15_000, // this request hangs sometimes
 				...getAxiosSettings(),
+				signal,
 			})
 			yield response.data?.data
 		} catch (error) {

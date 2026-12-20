@@ -6,13 +6,16 @@
  */
 
 import { Text } from "ink"
-import { render } from "ink-testing-library"
+import { cleanup, render } from "ink-testing-library"
 import React from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ChatView } from "./ChatView"
 
-// Helper to wait for async state updates
-const delay = (ms = 60) => new Promise((resolve) => setTimeout(resolve, ms))
+// Observe the rendered shutdown state instead of assuming Ink flushes in 60ms.
+const waitForInputHidden = (lastFrame: () => string | undefined) =>
+	vi.waitFor(() => expect(lastFrame()).not.toContain("Input:"), { timeout: 2000, interval: 10 })
+
+afterEach(() => cleanup())
 
 // Type for our exit mock function
 type ExitMockFn = ReturnType<typeof vi.fn> & (() => void)
@@ -243,7 +246,7 @@ describe("ChatView Exit and Cleanup", () => {
 
 			// Fire shutdown event (simulates Ctrl+C)
 			shutdownMockState.fire()
-			await delay()
+			await waitForInputHidden(lastFrame)
 
 			// Input should be hidden after shutdown
 			expect(lastFrame()).not.toContain("Input:")
@@ -257,7 +260,7 @@ describe("ChatView Exit and Cleanup", () => {
 
 			// Fire shutdown event
 			shutdownMockState.fire()
-			await delay()
+			await waitForInputHidden(lastFrame)
 
 			// Footer should still be present (only input is hidden)
 			expect(lastFrame()).toContain("@ for files")
@@ -270,7 +273,7 @@ describe("ChatView Exit and Cleanup", () => {
 
 			// Fire shutdown event
 			shutdownMockState.fire()
-			await delay()
+			await waitForInputHidden(lastFrame)
 
 			// Should not throw, UI should still hide
 			expect(lastFrame()).not.toContain("Input:")
@@ -284,7 +287,7 @@ describe("ChatView Exit and Cleanup", () => {
 			shutdownMockState.fire()
 			shutdownMockState.fire()
 
-			await delay()
+			await waitForInputHidden(lastFrame)
 
 			// UI should still hide properly
 			expect(lastFrame()).not.toContain("Input:")
@@ -309,7 +312,7 @@ describe("ChatView UI State During Exit", () => {
 
 		// Fire shutdown event
 		shutdownMockState.fire()
-		await delay()
+		await waitForInputHidden(lastFrame)
 
 		const frameAfter = lastFrame()
 

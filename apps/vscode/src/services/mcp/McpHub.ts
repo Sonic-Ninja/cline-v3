@@ -4,9 +4,9 @@ import { getMcpSettingsFilePath as getMcpSettingsFilePathHelper } from "@core/st
 import { StateManager } from "@core/storage/StateManager"
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js"
+import { SSEClientTransport, SseError } from "@modelcontextprotocol/sdk/client/sse.js"
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
+import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
 import {
 	CallToolResultSchema,
 	GetPromptResultSchema,
@@ -45,6 +45,7 @@ import { getServerAuthHash } from "@/utils/mcpAuth"
 import { TelemetryService } from "../telemetry/TelemetryService"
 import { DEFAULT_REQUEST_TIMEOUT_MS } from "./constants"
 import { McpOAuthManager } from "./McpOAuthManager"
+import { McpSettingsDocument, updateMcpSettingsFile } from "./McpSettingsStore"
 import { StreamableHttpReconnectHandler } from "./StreamableHttpReconnectHandler"
 import { BaseConfigSchema, McpSettingsSchema, ServerConfigSchema } from "./schemas"
 import { McpConnection, McpServerConfig, Transport } from "./types"
@@ -55,33 +56,25 @@ export class McpHub {
 	private telemetryService: TelemetryService
 	private mcpOAuthManager: McpOAuthManager
 
+	private settingsRefresh: Promise<void> = Promise.resolve()
+	private connectionUpdates: Promise<void> = Promise.resolve()
+	private connectingServers = new Map<string, Promise<void>>()
 	private settingsWatcher?: FSWatcher
 	private fileWatchers: Map<string, FSWatcher> = new Map()
 	connections: McpConnection[] = []
 	isConnecting = false
-	/**
-	 * Flag to skip file watcher processing when we're updating Cline-specific settings
-	 * (autoApprove, timeout) that don't require an MCP server restart.
-	 *
-	 * The file watcher has a 100ms stabilityThreshold before firing "change" events.
-	 * When we update settings, we set this flag to true, write the file, then clear
-	 * the flag after 300ms. This ensures the flag is still true when the delayed
-	 * file watcher event fires, so we can skip redundant processing.
-	 *
-	 * Timeline:
-	 *   0ms:    flag = true, write file
-	 *   ~100ms: file watcher fires "change" → sees flag=true → skips
-	 *   300ms:  flag = false (ready for external file changes)
-	 */
-	private isUpdatingClineSettings = false
-
-	// Track when remote config is updating to prevent unnecessary watcher triggers
+	// Retained for API compatibility; refreshes no longer drop external write events.
 	private isUpdatingFromRemoteConfig = false
 
 	/**
 	 * Map of unique keys to each connected server names
 	 */
 	private static mcpServerKeys = new Map<string, string>()
+	private static usedMcpServerKeys = new Set<string>()
+	private reconnectHandlers = new Map<string, StreamableHttpReconnectHandler>()
+	private activeReconnectHandlers = new Set<StreamableHttpReconnectHandler>()
+	private serversRequiringFreshOAuth = new Set<string>()
+	private isDisposed = false
 
 	// Store notifications for display in chat
 	private pendingNotifications: Array<{
@@ -137,7 +130,11 @@ export class McpHub {
 		// Generate a short 6-character unique ID for the server
 		// Add c prefix to ensure it starts with a letter (for compatibility with Gemini)
 		// Only use the first 5 characters of nanoid to keep it short
-		const uid = "c" + nanoid(5)
+		let uid: string
+		do {
+			uid = "c" + nanoid(5)
+		} while (McpHub.usedMcpServerKeys.has(uid))
+		McpHub.usedMcpServerKeys.add(uid)
 		McpHub.mcpServerKeys.set(uid, server)
 		return uid
 	}
@@ -152,7 +149,7 @@ export class McpHub {
 
 	/**
 	 * Sets the flag to indicate remote config is updating
-	 * Used to prevent watcher from triggering on remote config writes
+	 * @deprecated Refreshes now serialize and compare configuration instead of skipping events.
 	 */
 	setIsUpdatingFromRemoteConfig(value: boolean): void {
 		this.isUpdatingFromRemoteConfig = value
@@ -212,6 +209,8 @@ export class McpHub {
 
 	private async watchMcpSettingsFile(): Promise<void> {
 		const settingsPath = await getMcpSettingsFilePathHelper(await this.getSettingsDirectoryPath())
+		// Constructor initialization can finish after the owner has already shut down.
+		if (this.isDisposed) return
 
 		this.settingsWatcher = chokidar.watch(settingsPath, {
 			persistent: true, // Keep the process running as long as files are being watched
@@ -224,51 +223,52 @@ export class McpHub {
 			atomic: true, // Handle atomic writes where editors write to a temp file then rename (prevents duplicate events)
 		})
 
-		this.settingsWatcher.on("change", async () => {
-			// Skip if remote config is currently updating to prevent unnecessary reconnections
-			if (this.isUpdatingFromRemoteConfig) {
-				return
-			}
-			// Skip processing if we're updating Cline-specific settings (autoApprove, timeout)
-			if (this.isUpdatingClineSettings) {
-				return
-			}
-
-			const settings = await this.readAndValidateMcpSettingsFile()
-			if (settings) {
-				try {
-					// Re-add any remotely configured servers that were manually removed from the file
+		this.settingsWatcher.on("change", () => {
+			// Serialize refreshes and never drop another process/editor's event. Updates
+			// to timeout/approval are already handled without reconnecting below.
+			this.settingsRefresh = this.settingsRefresh
+				.then(async () => {
+					let settings = await this.readAndValidateMcpSettingsFile()
+					if (!settings) return
 					const remoteServers = StateManager.get().getRemoteConfigSettings().remoteMCPServers
-					if (remoteServers?.length) {
-						let fileNeedsUpdate = false
-						for (const rs of remoteServers) {
-							if (!settings.mcpServers[rs.name]) {
-								;(settings.mcpServers as Record<string, any>)[rs.name] = {
-									url: rs.url,
-									type: "streamableHttp",
-									disabled: false,
-									autoApprove: [],
-									remoteConfigured: true,
+					if (remoteServers?.some((server) => !Object.hasOwn(settings!.mcpServers, server.name))) {
+						await this.updateSettings((document) => {
+							for (const server of remoteServers) {
+								if (!Object.hasOwn(document.mcpServers, server.name)) {
+									document.mcpServers[server.name] = {
+										url: server.url,
+										type: "streamableHttp",
+										disabled: false,
+										autoApprove: [],
+										remoteConfigured: true,
+									}
 								}
-								fileNeedsUpdate = true
 							}
-						}
-						if (fileNeedsUpdate) {
-							this.isUpdatingFromRemoteConfig = true
-							const settingsPath = await getMcpSettingsFilePathHelper(await this.getSettingsDirectoryPath())
-							await fs.writeFile(settingsPath, JSON.stringify({ mcpServers: settings.mcpServers }, null, 2))
-							this.isUpdatingFromRemoteConfig = false
-						}
+						})
+						settings = await this.readAndValidateMcpSettingsFile()
 					}
-					await this.updateServerConnections(settings.mcpServers)
-				} catch (error) {
-					Logger.error("Failed to process MCP settings change:", error)
-				}
-			}
+					if (settings) await this.updateServerConnections(settings.mcpServers)
+				})
+				.catch(() => Logger.error("Failed to process MCP settings change"))
 		})
 
 		this.settingsWatcher.on("error", (error) => {
 			Logger.error("Error watching MCP settings file:", error)
+		})
+	}
+
+	private async updateSettings(update: (settings: McpSettingsDocument) => void): Promise<McpSettingsDocument> {
+		return updateMcpSettingsFile(await this.getMcpSettingsFilePath(), update)
+	}
+
+	private async updateAutoApprove(serverName: string, toolNames: string[], shouldAllow: boolean) {
+		return this.updateSettings((config) => {
+			if (!Object.hasOwn(config.mcpServers, serverName)) throw new Error(`Server "${serverName}" not found in settings`)
+			const server = config.mcpServers[serverName]
+			const autoApprove = (server.autoApprove ?? []) as string[]
+			server.autoApprove = shouldAllow
+				? [...new Set([...autoApprove, ...toolNames])]
+				: autoApprove.filter((name) => !toolNames.includes(name))
 		})
 	}
 
@@ -283,11 +283,34 @@ export class McpHub {
 		return this.connections.find((conn) => conn.server.name === name)
 	}
 
-	private async connectToServer(
+	private queueConnectionUpdate<T>(update: () => Promise<T>): Promise<T> {
+		const next = (this.connectionUpdates ?? Promise.resolve()).then(update)
+		this.connectionUpdates = next.then(
+			() => {},
+			() => {},
+		)
+		return next
+	}
+
+	private async connectToServer(name: string, config: McpServerConfig, source: "rpc" | "internal"): Promise<void> {
+		this.connectingServers ??= new Map()
+		const existing = this.connectingServers.get(name)
+		if (existing) return existing
+		const connecting = this.performConnectToServer(name, config, source)
+		this.connectingServers.set(name, connecting)
+		try {
+			await connecting
+		} finally {
+			this.connectingServers.delete(name)
+		}
+	}
+
+	private async performConnectToServer(
 		name: string,
 		config: z.infer<typeof ServerConfigSchema>,
 		source: "rpc" | "internal",
 	): Promise<void> {
+		if (this.isDisposed) return
 		// Remove existing connection if it exists (should never happen, the connection should be deleted beforehand)
 		this.connections = this.connections.filter((conn) => conn.server.name !== name)
 
@@ -379,6 +402,8 @@ export class McpHub {
 					? await this.mcpOAuthManager.getOrCreateProvider(name, expandedConfig.url)
 					: undefined
 
+			if (this.isDisposed) return
+
 			switch (expandedConfig.type) {
 				case "stdio": {
 					transport = new StdioClientTransport({
@@ -393,11 +418,13 @@ export class McpHub {
 					})
 
 					transport.onerror = async (error) => {
+						const current = this.findConnection(name, source)
+						if (current?.transport !== transport) return
+						if (await this.handleAuthenticationError(current, error)) return
 						Logger.error(`Transport error for "${name}":`, error)
 						const connection = this.findConnection(name, source)
-						if (connection) {
+						if (connection?.transport === transport) {
 							connection.server.status = "disconnected"
-							McpHub.mcpServerKeys.delete(connection.server.uid || name)
 							this.appendErrorMessage(connection, error instanceof Error ? error.message : `${error}`)
 						}
 						await this.notifyWebviewOfServerChanges()
@@ -405,9 +432,8 @@ export class McpHub {
 
 					transport.onclose = async () => {
 						const connection = this.findConnection(name, source)
-						if (connection) {
+						if (connection?.transport === transport) {
 							connection.server.status = "disconnected"
-							McpHub.mcpServerKeys.delete(connection.server.uid || name)
 						}
 						await this.notifyWebviewOfServerChanges()
 					}
@@ -475,11 +501,13 @@ export class McpHub {
 					})
 
 					transport.onerror = async (error) => {
+						const current = this.findConnection(name, source)
+						if (current?.transport !== transport) return
+						if (await this.handleAuthenticationError(current, error)) return
 						Logger.error(`Transport error for "${name}":`, error)
 						const connection = this.findConnection(name, source)
-						if (connection) {
+						if (connection?.transport === transport) {
 							connection.server.status = "disconnected"
-							McpHub.mcpServerKeys.delete(connection.server.uid || name)
 							this.appendErrorMessage(connection, error instanceof Error ? error.message : `${error}`)
 						}
 						await this.notifyWebviewOfServerChanges()
@@ -517,16 +545,48 @@ export class McpHub {
 					})
 
 					const reconnectHandler = new StreamableHttpReconnectHandler(name, {
+						reconnect: () =>
+							this.queueConnectionUpdate(async () => {
+								const current = this.findConnection(name, source)
+								if (
+									this.isDisposed ||
+									reconnectHandler.isCancelled ||
+									current?.server.disabled ||
+									current?.server.oauthAuthStatus === "unauthenticated"
+								)
+									return
+								await this.deleteConnection(name, false)
+								if (!this.isDisposed && !reconnectHandler.isCancelled)
+									await this.connectToServer(name, config, source)
+							}),
 						findConnection: () => this.findConnection(name, source),
-						deleteConnection: () => this.deleteConnection(name),
-						connectToServer: () => this.connectToServer(name, config, source),
+						deleteConnection: () => this.deleteConnection(name, false),
+						connectToServer: async () => {
+							if (
+								this.isDisposed ||
+								this.findConnection(name, source)?.server.oauthAuthStatus === "unauthenticated"
+							)
+								return
+							await this.connectToServer(name, config, source)
+						},
 						notifyWebviewOfServerChanges: () => this.notifyWebviewOfServerChanges(),
 						appendErrorMessage: (conn, msg) => this.appendErrorMessage(conn as McpConnection, msg),
-						deleteServerKey: (uid) => McpHub.mcpServerKeys.delete(uid),
-						delay: (ms) => setTimeoutPromise(ms),
+						delay: (ms, signal) => setTimeoutPromise(ms, undefined, { signal }),
 					})
 
-					transport.onerror = (error) => reconnectHandler.handleError(error)
+					this.reconnectHandlers?.set(name, reconnectHandler)
+					this.activeReconnectHandlers?.add(reconnectHandler)
+					transport.onerror = async (error) => {
+						const current = this.findConnection(name, source)
+						if (current?.transport !== transport) return
+						if (await this.handleAuthenticationError(current, error)) return
+						try {
+							await reconnectHandler.handleError(error)
+						} finally {
+							if (this.reconnectHandlers?.get(name) !== reconnectHandler)
+								this.activeReconnectHandlers?.delete(reconnectHandler)
+						}
+					}
 					break
 				}
 				default:
@@ -553,34 +613,17 @@ export class McpHub {
 			try {
 				await client.connect(transport)
 			} catch (error) {
-				if (error instanceof UnauthorizedError) {
-					// Server requires OAuth authentication
-					Logger.log(`Server "${name}" requires OAuth authentication`)
-					const unauthConnection: McpConnection = {
-						server: {
-							name,
-							config: JSON.stringify(config),
-							status: "disconnected",
-							disabled: false,
-							oauthRequired: true,
-							oauthAuthStatus: "unauthenticated",
-							error: "This MCP server requires authentication to get started.",
-							uid: this.getMcpServerKey(name),
-						},
-						client,
-						transport,
-						authProvider, // CRITICAL: Keep authProvider so it's available when user authenticates!
-					}
-					// Replace the connection with unauthenticated version
-					this.connections = this.connections.filter((conn) => conn.server.name !== name)
-					this.connections.push(unauthConnection)
-					await this.notifyWebviewOfServerChanges()
-					return // Don't throw, just mark as needs auth
-				}
+				if (await this.handleAuthenticationError(connection, error)) return
 				// Re-throw other errors
 				throw error
 			}
 
+			if (
+				this.isDisposed ||
+				this.findConnection(name, source) !== connection ||
+				connection.server.oauthAuthStatus === "unauthenticated"
+			)
+				return
 			connection.server.status = "connected"
 			connection.server.error = ""
 
@@ -661,12 +704,49 @@ export class McpHub {
 		} catch (error) {
 			// Update status with error
 			const connection = this.findConnection(name, source)
+			if (connection?.server.oauthAuthStatus === "unauthenticated") return
 			if (connection) {
 				connection.server.status = "disconnected"
 				this.appendErrorMessage(connection, error instanceof Error ? error.message : String(error))
 			}
 			throw error
 		}
+	}
+
+	private async requestWithAuthentication<T>(connection: McpConnection, request: () => Promise<T>): Promise<T> {
+		try {
+			return await request()
+		} catch (error) {
+			if (
+				(await this.handleAuthenticationError(connection, error)) ||
+				connection.server.oauthAuthStatus === "unauthenticated"
+			) {
+				// Transport error messages may contain the raw HTTP response body.
+				// Keep credentials out of telemetry, diagnostics and model-visible tool errors.
+				throw new Error("MCP authentication required. Authenticate, then retry the request.")
+			}
+			throw error
+		}
+	}
+
+	private async handleAuthenticationError(connection: McpConnection, error: unknown): Promise<boolean> {
+		const authenticationRequired =
+			error instanceof UnauthorizedError ||
+			((error instanceof StreamableHTTPError || error instanceof SseError) && error.code === 401)
+		if (!authenticationRequired) return false
+		if (!this.connections.includes(connection)) return true
+		const wasConnected = connection.server.status === "connected" || connection.server.status === "connecting"
+		connection.server.status = "disconnected"
+		connection.server.oauthRequired = true
+		connection.server.oauthAuthStatus = "unauthenticated"
+		connection.server.error = "This MCP server requires authentication. Authenticate, then retry the request."
+		if (wasConnected && !(error instanceof UnauthorizedError)) this.serversRequiringFreshOAuth?.add(connection.server.name)
+		this.cancelReconnects(connection.server.name)
+		// Stop streams and settle outstanding requests. Keep the transport/provider
+		// for finishAuth; no tool request is automatically replayed by McpHub.
+		await connection.client.close().catch(() => {})
+		await this.notifyWebviewOfServerChanges()
+		return true
 	}
 
 	private appendErrorMessage(connection: McpConnection, error: string) {
@@ -687,9 +767,11 @@ export class McpHub {
 				return []
 			}
 
-			const response = await connection.client.request({ method: "tools/list" }, ListToolsResultSchema, {
-				timeout: DEFAULT_REQUEST_TIMEOUT_MS,
-			})
+			const response = await this.requestWithAuthentication(connection, () =>
+				connection.client.request({ method: "tools/list" }, ListToolsResultSchema, {
+					timeout: DEFAULT_REQUEST_TIMEOUT_MS,
+				}),
+			)
 
 			// Get autoApprove settings
 			const settingsPath = await getMcpSettingsFilePathHelper(await this.getSettingsDirectoryPath())
@@ -719,9 +801,11 @@ export class McpHub {
 				return []
 			}
 
-			const response = await connection.client.request({ method: "resources/list" }, ListResourcesResultSchema, {
-				timeout: DEFAULT_REQUEST_TIMEOUT_MS,
-			})
+			const response = await this.requestWithAuthentication(connection, () =>
+				connection.client.request({ method: "resources/list" }, ListResourcesResultSchema, {
+					timeout: DEFAULT_REQUEST_TIMEOUT_MS,
+				}),
+			)
 			return response?.resources || []
 		} catch (_error) {
 			// Logger.error(`Failed to fetch resources for ${serverName}:`, error)
@@ -738,12 +822,10 @@ export class McpHub {
 				return []
 			}
 
-			const response = await connection.client.request(
-				{ method: "resources/templates/list" },
-				ListResourceTemplatesResultSchema,
-				{
+			const response = await this.requestWithAuthentication(connection, () =>
+				connection.client.request({ method: "resources/templates/list" }, ListResourceTemplatesResultSchema, {
 					timeout: DEFAULT_REQUEST_TIMEOUT_MS,
-				},
+				}),
 			)
 
 			return response?.resourceTemplates || []
@@ -762,9 +844,11 @@ export class McpHub {
 				return []
 			}
 
-			const response = await connection.client.request({ method: "prompts/list" }, ListPromptsResultSchema, {
-				timeout: DEFAULT_REQUEST_TIMEOUT_MS,
-			})
+			const response = await this.requestWithAuthentication(connection, () =>
+				connection.client.request({ method: "prompts/list" }, ListPromptsResultSchema, {
+					timeout: DEFAULT_REQUEST_TIMEOUT_MS,
+				}),
+			)
 
 			return (response?.prompts || []).map((prompt) => ({
 				name: prompt.name,
@@ -781,9 +865,21 @@ export class McpHub {
 		}
 	}
 
-	async deleteConnection(name: string): Promise<void> {
+	private cancelReconnects(name: string): void {
+		for (const handler of this.activeReconnectHandlers ?? []) {
+			if (handler.name === name) {
+				handler.dispose()
+				this.activeReconnectHandlers.delete(handler)
+			}
+		}
+		this.reconnectHandlers?.delete(name)
+	}
+
+	async deleteConnection(name: string, cancelReconnect = true): Promise<void> {
+		if (cancelReconnect) this.cancelReconnects(name)
 		const connection = this.connections.find((conn) => conn.server.name === name)
 		if (connection) {
+			this.connections = this.connections.filter((conn) => conn !== connection)
 			try {
 				// Only close transport and client if they exist (disabled servers don't have them)
 				if (connection.transport) {
@@ -795,7 +891,6 @@ export class McpHub {
 			} catch (error) {
 				Logger.error(`Failed to close transport for ${name}:`, error)
 			}
-			this.connections = this.connections.filter((conn) => conn.server.name !== name)
 		}
 	}
 
@@ -814,14 +909,29 @@ export class McpHub {
 	}
 
 	async updateServerConnectionsRPC(newServers: Record<string, McpServerConfig>): Promise<void> {
+		return this.queueConnectionUpdate(() => this.performUpdateServerConnectionsRPC(newServers))
+	}
+
+	private async performUpdateServerConnectionsRPC(newServers: Record<string, McpServerConfig>): Promise<void> {
+		if (this.isDisposed) return
 		this.isConnecting = true
-		this.removeAllFileWatchers()
-		const currentNames = new Set(this.connections.map((conn) => conn.server.name))
+		const currentNames = new Set([
+			...this.connections.map((conn) => conn.server.name),
+			...[...(this.activeReconnectHandlers ?? [])].map((handler) => handler.name),
+		])
 		const newNames = new Set(Object.keys(newServers))
+		for (const handler of this.activeReconnectHandlers ?? []) {
+			if (!newNames.has(handler.name)) this.cancelReconnects(handler.name)
+		}
 
 		// Delete removed servers
 		for (const name of currentNames) {
 			if (!newNames.has(name)) {
+				await this.removeFileWatcher(name)
+				for (const [key, server] of McpHub.mcpServerKeys) {
+					if (server === name) McpHub.mcpServerKeys.delete(key)
+				}
+				this.serversRequiringFreshOAuth?.delete(name)
 				await this.deleteConnection(name)
 				Logger.log(`Deleted MCP server: ${name}`)
 			}
@@ -832,6 +942,9 @@ export class McpHub {
 			const currentConnection = this.connections.find((conn) => conn.server.name === name)
 
 			if (!currentConnection) {
+				// A previous reconnect can be in backoff with no connection object.
+				// The latest configuration supersedes that captured reconnect intent.
+				this.cancelReconnects(name)
 				// New server
 				try {
 					if (config.type === "stdio") {
@@ -842,6 +955,7 @@ export class McpHub {
 					Logger.error(`Failed to connect to new MCP server ${name}:`, error)
 				}
 			} else if (this.configsRequireRestart(JSON.parse(currentConnection.server.config), config)) {
+				await this.removeFileWatcher(name)
 				// Existing server with changed connection config (excludes Cline-specific settings)
 				try {
 					if (config.type === "stdio") {
@@ -877,10 +991,20 @@ export class McpHub {
 	}
 
 	async updateServerConnections(newServers: Record<string, McpServerConfig>): Promise<void> {
+		return this.queueConnectionUpdate(() => this.performUpdateServerConnections(newServers))
+	}
+
+	private async performUpdateServerConnections(newServers: Record<string, McpServerConfig>): Promise<void> {
+		if (this.isDisposed) return
 		this.isConnecting = true
-		this.removeAllFileWatchers()
-		const currentNames = new Set(this.connections.map((conn) => conn.server.name))
+		const currentNames = new Set([
+			...this.connections.map((conn) => conn.server.name),
+			...[...(this.activeReconnectHandlers ?? [])].map((handler) => handler.name),
+		])
 		const newNames = new Set(Object.keys(newServers))
+		for (const handler of this.activeReconnectHandlers ?? []) {
+			if (!newNames.has(handler.name)) this.cancelReconnects(handler.name)
+		}
 
 		// Track if any connection-level changes occurred (excludes Cline-specific settings)
 		let connectionChangesOccurred = false
@@ -888,6 +1012,11 @@ export class McpHub {
 		// Delete removed servers
 		for (const name of currentNames) {
 			if (!newNames.has(name)) {
+				await this.removeFileWatcher(name)
+				for (const [key, server] of McpHub.mcpServerKeys) {
+					if (server === name) McpHub.mcpServerKeys.delete(key)
+				}
+				this.serversRequiringFreshOAuth?.delete(name)
 				await this.clearOAuthForConnection(name) // Clear OAuth data first
 				await this.deleteConnection(name) // Then delete connection
 				Logger.log(`Deleted MCP server: ${name}`)
@@ -900,6 +1029,9 @@ export class McpHub {
 			const currentConnection = this.connections.find((conn) => conn.server.name === name)
 
 			if (!currentConnection) {
+				// A previous reconnect can be in backoff with no connection object.
+				// The latest configuration supersedes that captured reconnect intent.
+				this.cancelReconnects(name)
 				// New server
 				try {
 					if (config.type === "stdio") {
@@ -911,6 +1043,7 @@ export class McpHub {
 					Logger.error(`Failed to connect to new MCP server ${name}:`, error)
 				}
 			} else if (this.configsRequireRestart(JSON.parse(currentConnection.server.config), config)) {
+				await this.removeFileWatcher(name)
 				// Existing server with changed connection config (excludes Cline-specific settings)
 				try {
 					// Set status to "connecting" and notify webview before restart (same pattern as restartConnection)
@@ -969,9 +1102,8 @@ export class McpHub {
 	 * ## Adding new Cline-specific settings:
 	 * When adding a new setting that doesn't require server restart:
 	 * 1. Add it to the destructuring below to exclude from comparison
-	 * 2. Add it to `isUpdatingClineSettings` flag usage in the update function
-	 * 3. Update in-memory state (e.g., `connection.server.config`) in the update function
-	 * 4. Update the schema in `src/services/mcp/schemas.ts` if needed
+	 * 2. Update in-memory state (e.g., `connection.server.config`) in the update function
+	 * 3. Update the schema in `src/services/mcp/schemas.ts` if needed
 	 */
 	private configsRequireRestart(oldConfig: McpServerConfig, newConfig: McpServerConfig): boolean {
 		// Exclude Cline-specific settings from comparison (add new ones here)
@@ -987,7 +1119,9 @@ export class McpHub {
 			remoteConfigured: _newRemoteConfigured,
 			...newConnectionConfig
 		} = newConfig
-		return !deepEqual(oldConnectionConfig, newConnectionConfig)
+		// Schema transforms include undefined legacy fields; stored JSON omits them.
+		// Compare their JSON representations so metadata-only updates never restart.
+		return !deepEqual(JSON.parse(JSON.stringify(oldConnectionConfig)), JSON.parse(JSON.stringify(newConnectionConfig)))
 	}
 
 	private setupFileWatcher(name: string, config: Extract<McpServerConfig, { type: "stdio" }>) {
@@ -1009,12 +1143,21 @@ export class McpHub {
 		}
 	}
 
-	private removeAllFileWatchers() {
-		this.fileWatchers.forEach((watcher) => watcher.close())
+	private async removeFileWatcher(name: string): Promise<void> {
+		await this.fileWatchers.get(name)?.close()
+		this.fileWatchers.delete(name)
+	}
+
+	private async removeAllFileWatchers(): Promise<void> {
+		await Promise.all([...this.fileWatchers.values()].map((watcher) => watcher.close()))
 		this.fileWatchers.clear()
 	}
 
 	async restartConnectionRPC(serverName: string): Promise<McpServer[]> {
+		return this.queueConnectionUpdate(() => this.performRestartConnectionRPC(serverName))
+	}
+
+	private async performRestartConnectionRPC(serverName: string): Promise<McpServer[]> {
 		this.isConnecting = true
 
 		// Get existing connection and update its status
@@ -1045,6 +1188,10 @@ export class McpHub {
 	}
 
 	async restartConnection(serverName: string): Promise<void> {
+		return this.queueConnectionUpdate(() => this.performRestartConnection(serverName))
+	}
+
+	private async performRestartConnection(serverName: string): Promise<void> {
 		this.isConnecting = true
 
 		// Get existing connection and update its status
@@ -1132,17 +1279,14 @@ export class McpHub {
 
 	public async toggleServerDisabledRPC(serverName: string, disabled: boolean): Promise<McpServer[]> {
 		try {
-			const config = await this.readAndValidateMcpSettingsFile()
-			if (!config) {
-				throw new Error("Failed to read or validate MCP settings")
-			}
+			const config = await this.updateSettings((document) => {
+				if (!Object.hasOwn(document.mcpServers, serverName)) {
+					throw new Error(`Server "${serverName}" not found in MCP configuration`)
+				}
+				document.mcpServers[serverName].disabled = disabled
+			})
 
 			if (config.mcpServers[serverName]) {
-				config.mcpServers[serverName].disabled = disabled
-
-				const settingsPath = await getMcpSettingsFilePathHelper(await this.getSettingsDirectoryPath())
-				await fs.writeFile(settingsPath, JSON.stringify(config, null, 2))
-
 				const connection = this.connections.find((conn) => conn.server.name === serverName)
 				if (connection) {
 					connection.server.disabled = disabled
@@ -1180,14 +1324,16 @@ export class McpHub {
 			throw new Error(`Server "${serverName}" is disabled`)
 		}
 
-		return await connection.client.request(
-			{
-				method: "resources/read",
-				params: {
-					uri,
+		return await this.requestWithAuthentication(connection, () =>
+			connection.client.request(
+				{
+					method: "resources/read",
+					params: {
+						uri,
+					},
 				},
-			},
-			ReadResourceResultSchema,
+				ReadResourceResultSchema,
+			),
 		)
 	}
 
@@ -1207,18 +1353,20 @@ export class McpHub {
 			throw new Error(`No client available for server: ${serverName}`)
 		}
 
-		const response = await connection.client.request(
-			{
-				method: "prompts/get",
-				params: {
-					name: promptName,
-					arguments: promptArguments,
+		const response = await this.requestWithAuthentication(connection, () =>
+			connection.client.request(
+				{
+					method: "prompts/get",
+					params: {
+						name: promptName,
+						arguments: promptArguments,
+					},
 				},
-			},
-			GetPromptResultSchema,
-			{
-				timeout: DEFAULT_REQUEST_TIMEOUT_MS,
-			},
+				GetPromptResultSchema,
+				{
+					timeout: DEFAULT_REQUEST_TIMEOUT_MS,
+				},
+			),
 		)
 
 		return {
@@ -1267,18 +1415,20 @@ export class McpHub {
 		)
 
 		try {
-			const result = await connection.client.request(
-				{
-					method: "tools/call",
-					params: {
-						name: toolName,
-						arguments: toolArguments ?? {},
+			const result = await this.requestWithAuthentication(connection, () =>
+				connection.client.request(
+					{
+						method: "tools/call",
+						params: {
+							name: toolName,
+							arguments: toolArguments ?? {},
+						},
 					},
-				},
-				CallToolResultSchema,
-				{
-					timeout,
-				},
+					CallToolResultSchema,
+					{
+						timeout,
+					},
+				),
 			)
 
 			this.telemetryService.captureMcpToolCall(
@@ -1315,32 +1465,9 @@ export class McpHub {
 	 * @returns Array of updated MCP servers
 	 */
 	async toggleToolAutoApproveRPC(serverName: string, toolNames: string[], shouldAllow: boolean): Promise<McpServer[]> {
-		// Set flag to prevent file watcher from triggering during our update
-		this.isUpdatingClineSettings = true
 		try {
-			const settingsPath = await getMcpSettingsFilePathHelper(await this.getSettingsDirectoryPath())
-			const content = await fs.readFile(settingsPath, "utf-8")
-			const config = JSON.parse(content)
-
-			// Initialize autoApprove if it doesn't exist
-			if (!config.mcpServers[serverName].autoApprove) {
-				config.mcpServers[serverName].autoApprove = []
-			}
-
-			const autoApprove = config.mcpServers[serverName].autoApprove
-			for (const toolName of toolNames) {
-				const toolIndex = autoApprove.indexOf(toolName)
-
-				if (shouldAllow && toolIndex === -1) {
-					// Add tool to autoApprove list
-					autoApprove.push(toolName)
-				} else if (!shouldAllow && toolIndex !== -1) {
-					// Remove tool from autoApprove list
-					autoApprove.splice(toolIndex, 1)
-				}
-			}
-
-			await fs.writeFile(settingsPath, JSON.stringify(config, null, 2))
+			const config = await this.updateAutoApprove(serverName, toolNames, shouldAllow)
+			const autoApprove = config.mcpServers[serverName].autoApprove as string[]
 
 			// Update the tools list to reflect the change
 			const connection = this.connections.find((conn) => conn.server.name === serverName)
@@ -1358,42 +1485,13 @@ export class McpHub {
 		} catch (error) {
 			Logger.error("Failed to update autoApprove settings:", error)
 			throw error // Re-throw to ensure the error is properly handled
-		} finally {
-			// Clear flag after a delay to ensure file watcher event has been processed
-			// The file watcher has a 100ms stabilityThreshold, so we wait a bit longer
-			setTimeout(() => {
-				this.isUpdatingClineSettings = false
-			}, 300)
 		}
 	}
 
 	async toggleToolAutoApprove(serverName: string, toolNames: string[], shouldAllow: boolean): Promise<void> {
-		// Set flag to prevent file watcher from triggering during our update
-		this.isUpdatingClineSettings = true
 		try {
-			const settingsPath = await getMcpSettingsFilePathHelper(await this.getSettingsDirectoryPath())
-			const content = await fs.readFile(settingsPath, "utf-8")
-			const config = JSON.parse(content)
-
-			// Initialize autoApprove if it doesn't exist
-			if (!config.mcpServers[serverName].autoApprove) {
-				config.mcpServers[serverName].autoApprove = []
-			}
-
-			const autoApprove = config.mcpServers[serverName].autoApprove
-			for (const toolName of toolNames) {
-				const toolIndex = autoApprove.indexOf(toolName)
-
-				if (shouldAllow && toolIndex === -1) {
-					// Add tool to autoApprove list
-					autoApprove.push(toolName)
-				} else if (!shouldAllow && toolIndex !== -1) {
-					// Remove tool from autoApprove list
-					autoApprove.splice(toolIndex, 1)
-				}
-			}
-
-			await fs.writeFile(settingsPath, JSON.stringify(config, null, 2))
+			const config = await this.updateAutoApprove(serverName, toolNames, shouldAllow)
+			const autoApprove = config.mcpServers[serverName].autoApprove as string[]
 
 			// Update the tools list to reflect the change
 			const connection = this.connections.find((conn) => conn.server.name === serverName)
@@ -1412,69 +1510,29 @@ export class McpHub {
 				message: "Failed to update autoApprove settings",
 			})
 			throw error // Re-throw to ensure the error is properly handled
-		} finally {
-			// Clear flag after a delay to ensure file watcher event has been processed
-			setTimeout(() => {
-				this.isUpdatingClineSettings = false
-			}, 300)
 		}
 	}
 
 	public async addRemoteServer(serverName: string, serverUrl: string, transportType = "streamableHttp"): Promise<McpServer[]> {
-		// Set flag to prevent file watcher from triggering during our update
-		this.isUpdatingClineSettings = true
 		try {
-			const settings = await this.readAndValidateMcpSettingsFile()
-			if (!settings) {
-				throw new Error("Failed to read MCP settings")
+			const serverConfig = { url: serverUrl, type: transportType, disabled: false, autoApprove: [] }
+			if (!ServerConfigSchema.safeParse(expandEnvironmentVariables(serverConfig)).success) {
+				throw new Error("Invalid MCP server configuration. Please provide a valid URL and transport.")
 			}
-
-			if (settings.mcpServers[serverName]) {
-				throw new Error(`An MCP server with the name "${serverName}" already exists`)
-			}
-
-			const serverConfig = {
-				url: serverUrl,
-				type: transportType,
-				disabled: false,
-				autoApprove: [],
-			}
-
-			// Expand environment variables for validation
-			const expandedConfig = expandEnvironmentVariables(serverConfig)
-
-			const urlValidation = z.string().url().safeParse(expandedConfig.url)
-			if (!urlValidation.success) {
-				throw new Error(`Invalid server URL: ${expandedConfig.url}. Please provide a valid URL.`)
-			}
-
-			const parsedConfig = ServerConfigSchema.parse(expandedConfig)
-
-			settings.mcpServers[serverName] = parsedConfig
-			const settingsPath = await getMcpSettingsFilePathHelper(await this.getSettingsDirectoryPath())
-
-			// We don't write the zod-transformed version to the file.
-			// The above parse() call adds the transportType field to the server config
-			// It would be fine if this was written, but we don't want to clutter up the file with internal details
-
-			// ToDo: We could benefit from input / output types reflecting the non-transformed / transformed versions
-			await fs.writeFile(
-				settingsPath,
-				JSON.stringify({ mcpServers: { ...settings.mcpServers, [serverName]: serverConfig } }, null, 2),
-			)
-
-			await this.updateServerConnectionsRPC(settings.mcpServers)
+			const settings = await this.updateSettings((document) => {
+				if (Object.hasOwn(document.mcpServers, serverName)) {
+					throw new Error(`An MCP server with the name "${serverName}" already exists`)
+				}
+				document.mcpServers[serverName] = serverConfig
+			})
+			const validated = await this.readAndValidateMcpSettingsFile()
+			if (validated) await this.updateServerConnectionsRPC(validated.mcpServers)
 
 			const serverOrder = Object.keys(settings.mcpServers || {})
 			return this.getSortedMcpServers(serverOrder)
 		} catch (error) {
 			Logger.error("Failed to add remote MCP server:", error)
 			throw error
-		} finally {
-			// Clear flag after a delay to ensure file watcher event has been processed
-			setTimeout(() => {
-				this.isUpdatingClineSettings = false
-			}, 300)
 		}
 	}
 
@@ -1484,46 +1542,24 @@ export class McpHub {
 	 * @returns Array of remaining MCP servers
 	 */
 	public async deleteServerRPC(serverName: string): Promise<McpServer[]> {
-		// Set flag to prevent file watcher from triggering during our update
-		this.isUpdatingClineSettings = true
 		try {
-			// Clear OAuth data BEFORE removing from config (while we still have the connection/URL)
-			await this.clearOAuthForConnection(serverName)
-
-			const settingsPath = await getMcpSettingsFilePathHelper(await this.getSettingsDirectoryPath())
-			const content = await fs.readFile(settingsPath, "utf-8")
-			const config = JSON.parse(content)
-			if (!config.mcpServers || typeof config.mcpServers !== "object") {
-				config.mcpServers = {}
-			}
-
-			if (config.mcpServers[serverName]) {
-				delete config.mcpServers[serverName]
-				const updatedConfig = {
-					mcpServers: config.mcpServers,
+			const config = await this.updateSettings((document) => {
+				if (!Object.hasOwn(document.mcpServers, serverName)) {
+					throw new Error(`${serverName} not found in MCP configuration`)
 				}
-				await fs.writeFile(settingsPath, JSON.stringify(updatedConfig, null, 2))
-				await this.updateServerConnectionsRPC(config.mcpServers)
-
-				// Get the servers in their correct order from settings
-				const serverOrder = Object.keys(config.mcpServers || {})
-				return this.getSortedMcpServers(serverOrder)
-			}
-			throw new Error(`${serverName} not found in MCP configuration`)
+				delete document.mcpServers[serverName]
+			})
+			await this.clearOAuthForConnection(serverName)
+			const validated = await this.readAndValidateMcpSettingsFile()
+			if (validated) await this.updateServerConnectionsRPC(validated.mcpServers)
+			return this.getSortedMcpServers(Object.keys(config.mcpServers))
 		} catch (error) {
 			Logger.error(`Failed to delete MCP server: ${error instanceof Error ? error.message : String(error)}`)
 			throw error
-		} finally {
-			// Clear flag after a delay to ensure file watcher event has been processed
-			setTimeout(() => {
-				this.isUpdatingClineSettings = false
-			}, 300)
 		}
 	}
 
 	public async updateServerTimeoutRPC(serverName: string, timeout: number): Promise<McpServer[]> {
-		// Set flag to prevent file watcher from triggering during our update
-		this.isUpdatingClineSettings = true
 		try {
 			// Validate timeout against schema
 			const setConfigResult = BaseConfigSchema.shape.timeout.safeParse(timeout)
@@ -1531,20 +1567,11 @@ export class McpHub {
 				throw new Error(`Invalid timeout value: ${timeout}. Must be at minimum ${MIN_MCP_TIMEOUT_SECONDS} seconds.`)
 			}
 
-			const settingsPath = await getMcpSettingsFilePathHelper(await this.getSettingsDirectoryPath())
-			const content = await fs.readFile(settingsPath, "utf-8")
-			const config = JSON.parse(content)
-
-			if (!config.mcpServers?.[serverName]) {
-				throw new Error(`Server "${serverName}" not found in settings`)
-			}
-
-			config.mcpServers[serverName] = {
-				...config.mcpServers[serverName],
-				timeout,
-			}
-
-			await fs.writeFile(settingsPath, JSON.stringify(config, null, 2))
+			const config = await this.updateSettings((document) => {
+				if (!Object.hasOwn(document.mcpServers, serverName))
+					throw new Error(`Server "${serverName}" not found in settings`)
+				document.mcpServers[serverName].timeout = timeout
+			})
 
 			// Update in-memory config to reflect the new timeout
 			const connection = this.connections.find((conn) => conn.server.name === serverName)
@@ -1566,11 +1593,6 @@ export class McpHub {
 				message: `Failed to update server timeout: ${error instanceof Error ? error.message : String(error)}`,
 			})
 			throw error
-		} finally {
-			// Clear flag after a delay to ensure file watcher event has been processed
-			setTimeout(() => {
-				this.isUpdatingClineSettings = false
-			}, 300)
 		}
 	}
 
@@ -1623,6 +1645,13 @@ export class McpHub {
 			throw new Error(`No URL found in config for server: ${serverName}`)
 		}
 
+		if (this.serversRequiringFreshOAuth?.has(serverName)) {
+			await this.clearOAuthForConnection(serverName)
+			this.serversRequiringFreshOAuth.delete(serverName)
+			await this.restartConnection(serverName)
+			if (this.findConnection(serverName, "internal")?.server.status === "connected") return
+		}
+
 		// Start OAuth flow - opens the SDK-generated authorization URL in browser
 		await this.mcpOAuthManager.startOAuthFlow(serverName, serverUrl)
 	}
@@ -1671,7 +1700,10 @@ export class McpHub {
 	}
 
 	async dispose(): Promise<void> {
-		this.removeAllFileWatchers()
+		this.isDisposed = true
+		for (const handler of this.activeReconnectHandlers?.values() ?? []) handler.dispose()
+		this.activeReconnectHandlers?.clear()
+		await this.removeAllFileWatchers()
 		for (const connection of this.connections) {
 			try {
 				await this.deleteConnection(connection.server.name)

@@ -68,6 +68,25 @@ https://github.com/KumarVariable/vscode-extension-sidebar-html/blob/master/src/c
 
 export class Controller {
 	task?: Task
+	private readonly taskChangeListeners = new Set<() => void>()
+
+	/** Follow task replacement during stream recovery without polling detached tasks. */
+	onTaskChanged(listener: () => void): () => void {
+		this.taskChangeListeners.add(listener)
+		return () => {
+			this.taskChangeListeners.delete(listener)
+		}
+	}
+
+	private notifyTaskChanged(): void {
+		for (const listener of this.taskChangeListeners) {
+			try {
+				listener()
+			} catch (error) {
+				Logger.error("Task change listener failed", error)
+			}
+		}
+	}
 
 	mcpHub: McpHub
 	accountService: ClineAccountService
@@ -172,7 +191,7 @@ export class Controller {
 		}
 
 		await this.clearTask()
-		this.mcpHub.dispose()
+		await this.mcpHub.dispose()
 
 		Logger.error("Controller disposed")
 	}
@@ -325,6 +344,7 @@ export class Controller {
 			taskId,
 			taskLockAcquired,
 		})
+		this.notifyTaskChanged()
 
 		if (historyItem) {
 			this.task.resumeTaskFromHistory()
@@ -1016,6 +1036,7 @@ export class Controller {
 		}
 		await this.task?.abortTask()
 		this.task = undefined // removes reference to it, so once promises end it will be garbage collected
+		this.notifyTaskChanged()
 	}
 
 	// Caching mechanism to keep track of webview messages + API conversation history per provider instance

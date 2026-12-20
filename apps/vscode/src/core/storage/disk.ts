@@ -11,6 +11,7 @@ import os from "os"
 import * as path from "path"
 import { HostProvider } from "@/hosts/host-provider"
 import { ExtensionRegistryInfo } from "@/registry"
+import { updateMcpSettingsFile } from "@/services/mcp/McpSettingsStore"
 import { telemetryService } from "@/services/telemetry"
 import { McpMarketplaceCatalog } from "@/shared/mcp"
 import { ClineStorageMessage } from "@/shared/messages/content"
@@ -227,9 +228,8 @@ export async function ensureSettingsDirectoryExists(): Promise<string> {
  */
 export async function getMcpSettingsFilePath(settingsDirectoryPath: string): Promise<string> {
 	const mcpSettingsFilePath = path.join(settingsDirectoryPath, GlobalFileNames.mcpSettings)
-	const fileExists = await fileExistsAtPath(mcpSettingsFilePath)
-	if (!fileExists) {
-		await fs.writeFile(mcpSettingsFilePath, JSON.stringify({ mcpServers: {} }, null, 2))
+	if (!(await fileExistsAtPath(mcpSettingsFilePath))) {
+		await updateMcpSettingsFile(mcpSettingsFilePath, () => {})
 	}
 	return mcpSettingsFilePath
 }
