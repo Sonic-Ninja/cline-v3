@@ -111,7 +111,7 @@ jobs:
               id: vscode-cache
               with:
                   path: apps/vscode/.vscode-test
-                  key: vscode-${{ matrix.image }}-${{ runner.arch }}-${{ hashFiles('apps/vscode/src/test/e2e/utils/runtime.mjs', 'apps/vscode/package-lock.json') }}
+                  key: vscode-${{ matrix.image }}-${{ runner.arch }}-${{ hashFiles('apps/vscode/src/test/e2e/utils/runtime.cjs', 'apps/vscode/package-lock.json') }}
 
             # Cache Playwright browsers
             - name: Cache Playwright browsers

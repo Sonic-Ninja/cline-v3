@@ -2,7 +2,7 @@
  * Script to install dependencies for running E2E tests in GitHub Actions.
  */
 import { execa } from "execa"
-import { getPlaywrightCliPath, getVSCodeExecutable, runInstallStage, VSCODE_VERSION } from "./runtime.mjs"
+import { getPlaywrightCliPath, getVSCodeExecutable, runInstallStage, VSCODE_VERSION } from "./runtime.cjs"
 
 async function installChromium() {
 	try {

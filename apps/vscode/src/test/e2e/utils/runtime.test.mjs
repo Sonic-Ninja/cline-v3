@@ -4,7 +4,9 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
-import { getPlaywrightCliPath, getVSCodeExecutable, runInstallStage, VSCODE_VERSION } from "./runtime.mjs"
+import { fileURLToPath } from "node:url"
+import { stripVTControlCharacters } from "node:util"
+import { getPlaywrightCliPath, getVSCodeExecutable, runInstallStage, VSCODE_VERSION } from "./runtime.cjs"
 
 async function cachedEditor(t, platform) {
 	const cachePath = await mkdtemp(path.join(os.tmpdir(), "cline-e2e-setup-"))
@@ -16,8 +18,27 @@ async function cachedEditor(t, platform) {
 }
 
 test("launches the installed Playwright CLI directly without npm or a platform-specific shell shim", () => {
-	const version = execFileSync(process.execPath, [getPlaywrightCliPath(), "--version"], { encoding: "utf8" })
+	const version = stripVTControlCharacters(
+		execFileSync(process.execPath, [getPlaywrightCliPath(), "--version"], { encoding: "utf8" }),
+	)
 	assert.match(version, /^Version \d+\.\d+\.\d+/)
+})
+
+test("Playwright collects all six real UI tests and global setup through its configured loader", () => {
+	const output = stripVTControlCharacters(
+		execFileSync(
+			process.execPath,
+			[getPlaywrightCliPath(), "test", "--config", "playwright.config.ts", "--list", "--reporter=list"],
+			{
+				cwd: fileURLToPath(new URL("../../../../", import.meta.url)),
+				encoding: "utf8",
+				timeout: 60_000,
+			},
+		),
+	)
+	assert.equal((output.match(/^\s+\[e2e tests\] › /gm) ?? []).length, 6, output)
+	assert.equal((output.match(/^\s+\[setup test environment\] › /gm) ?? []).length, 1, output)
+	assert.match(output, /Total: 7 tests in 5 files/)
 })
 
 test("launches the macOS Code binary declared by the cached app, without a legacy Electron symlink", async (t) => {

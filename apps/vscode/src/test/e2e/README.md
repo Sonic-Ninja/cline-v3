@@ -32,7 +32,7 @@ The E2E test suite consists of several key components:
 
 ## Running Tests
 
-The setup and launcher share a pinned VS Code version in `utils/runtime.mjs` (currently **1.151.1**).
+The setup and launcher share a pinned VS Code version in `utils/runtime.cjs` (currently **1.151.1**).
 `@vscode/test-electron@3.1.0` resolves modern macOS app executables and Windows archive layouts on Node 22.
 CI uses Ubuntu 24.04, Windows 2025, and macOS 15 with the browser versions in the lockfile.
 Update these pins deliberately together instead of relying on moving `stable` or `*-latest` downloads.
@@ -46,6 +46,9 @@ Run the setup regressions without downloads or a display:
 ```bash
 node --test src/test/e2e/utils/runtime.test.mjs
 ```
+
+These checks also invoke Playwright's actual collection command and verify that all six UI tests plus global setup load.
+The shared `.cjs` module supports both the native ESM installer and Playwright's CommonJS TypeScript loader.
 
 ### Basic Test Execution
 

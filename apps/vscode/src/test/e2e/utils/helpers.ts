@@ -5,7 +5,7 @@ import * as path from "node:path"
 import { type ElectronApplication, expect, type Frame, type Page, test } from "@playwright/test"
 import { _electron } from "playwright"
 import { ClineApiServerMock } from "../fixtures/server"
-import { getVSCodeExecutable, VSCODE_VERSION } from "./runtime.mjs"
+import { getVSCodeExecutable, VSCODE_VERSION } from "./runtime.cjs"
 
 interface E2ETestDirectories {
 	workspaceDir: string
