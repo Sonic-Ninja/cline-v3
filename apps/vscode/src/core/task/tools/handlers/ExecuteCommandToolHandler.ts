@@ -12,6 +12,7 @@ import type { IFullyManagedTool } from "../ToolExecutorCoordinator"
 import type { ToolValidator } from "../ToolValidator"
 import type { TaskConfig } from "../types/TaskConfig"
 import type { StronglyTypedUIHelpers } from "../types/UIHelpers"
+import { isReadOnlyCommand } from "../utils/CommandApprovalPolicy"
 import { applyModelContentFixes } from "../utils/ModelContentProcessor"
 import { ToolResultUtils } from "../utils/ToolResultUtils"
 
@@ -87,7 +88,7 @@ export class ExecuteCommandToolHandler implements IFullyManagedTool {
 	async execute(config: TaskConfig, block: ToolUse): Promise<ToolResponse> {
 		let command: string | undefined = block.params.command
 		const requiresApprovalRaw: string | undefined = block.params.requires_approval
-		const requiresApprovalPerLLM = requiresApprovalRaw?.toLowerCase() === "true"
+		const requiresApprovalPerLLM = requiresApprovalRaw?.toLowerCase() !== "false"
 		const timeoutParam: string | undefined = block.params.timeout
 		let timeoutSeconds: number | undefined
 
@@ -191,12 +192,14 @@ export class ExecuteCommandToolHandler implements IFullyManagedTool {
 
 		let didAutoApprove = false
 
-		// If the model says this command is safe and auto approval for safe commands is true, execute the command
-		// If the model says the command is risky, but *BOTH* auto approve settings are true, execute the command
+		// Safe-only approval requires an independent, conservative read-only policy.
+		// Explicit all-command/YOLO approval and delegated subagents retain their
+		// existing semantics; permission and ignore checks above still apply.
 		const autoApproveResult = config.autoApprover?.shouldAutoApproveTool(block.name)
 		const [autoApproveSafe, autoApproveAll] = Array.isArray(autoApproveResult)
 			? autoApproveResult
 			: [autoApproveResult, false]
+		const requiresApprovalByPolicy = requiresApprovalPerLLM || !isReadOnlyCommand(actualCommand)
 
 		// Determine workspace context for telemetry
 		const resolvedToNonPrimary = !arePathsEqual(executionDir, config.cwd)
@@ -220,11 +223,7 @@ export class ExecuteCommandToolHandler implements IFullyManagedTool {
 			)
 		}
 
-		if (
-			config.isSubagentExecution ||
-			(!requiresApprovalPerLLM && autoApproveSafe) ||
-			(requiresApprovalPerLLM && autoApproveSafe && autoApproveAll)
-		) {
+		if (config.isSubagentExecution || (autoApproveSafe && (autoApproveAll || !requiresApprovalByPolicy))) {
 			// Auto-approve flow
 			if (!config.isSubagentExecution) {
 				await config.callbacks.removeLastPartialMessageIfExistsWithType("ask", "command")
@@ -244,13 +243,13 @@ export class ExecuteCommandToolHandler implements IFullyManagedTool {
 		} else {
 			// Manual approval flow
 			void showApprovalNotification(
-				{ message: actualCommand, requiresExplicitApproval: autoApproveSafe && requiresApprovalPerLLM },
+				{ message: actualCommand, requiresExplicitApproval: autoApproveSafe && requiresApprovalByPolicy },
 				config.autoApprovalSettings.enableNotifications,
 			)
 
 			const didApprove = await ToolResultUtils.askApprovalAndPushFeedback(
 				"command",
-				actualCommand + `${autoApproveSafe && requiresApprovalPerLLM ? COMMAND_REQ_APP_STRING : ""}`,
+				`${actualCommand}${autoApproveSafe && requiresApprovalByPolicy ? COMMAND_REQ_APP_STRING : ""}`,
 				config,
 			)
 			if (!didApprove) {

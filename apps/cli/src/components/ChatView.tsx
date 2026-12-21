@@ -391,7 +391,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 	const [savedInput, setSavedInput] = useState("") // Save user's input when entering history mode
 	const [isSearching, setIsSearching] = useState(false)
 	const [showRipgrepWarning, setShowRipgrepWarning] = useState(false)
-	const [respondedToAsk, setRespondedToAsk] = useState<number | null>(null)
+	const [respondedToAsk, setRespondedToAsk] = useState<string | null>(null)
 	const [userScrolled, setUserScrolled] = useState(false)
 
 	// Pasted text storage - maps placeholder number to full pasted content
@@ -797,31 +797,50 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
 	// Check for pending ask message
 	const lastMessage = messages[messages.length - 1]
+	const displayedAskRef = useRef(lastMessage)
+	displayedAskRef.current = lastMessage
+	const respondingAskRef = useRef<string | undefined>(undefined)
 	const pendingAsk =
-		lastMessage?.type === "ask" && !lastMessage.partial && respondedToAsk !== lastMessage.ts ? lastMessage : null
+		lastMessage?.type === "ask" &&
+		!lastMessage.partial &&
+		lastMessage.taskId &&
+		lastMessage.askId &&
+		respondedToAsk !== lastMessage.askId
+			? lastMessage
+			: null
 	const askType = pendingAsk ? getAskPromptType(pendingAsk.ask as ClineAsk, pendingAsk.text || "") : "none"
 	const askOptions = pendingAsk && askType === "options" ? parseAskOptions(pendingAsk.text || "") : []
 
 	// Send response to ask message
 	const sendAskResponse = useCallback(
 		async (responseType: string, text?: string) => {
-			if (!ctrl?.task || !pendingAsk) return
+			const task = ctrl?.task
+			if (!task || !pendingAsk?.taskId || !pendingAsk.askId || task.taskId !== pendingAsk.taskId) return
+			const identity = { taskId: pendingAsk.taskId, askId: pendingAsk.askId }
+			if (respondingAskRef.current === identity.askId) return
+			respondingAskRef.current = identity.askId
+			// Keep the ask visible until accepted; hiding it early could route a
+			// second Enter through the new-task handler while this response awaits.
 
 			// Expand any pasted text placeholders
 			const expandedText = text ? expandPastedTexts(text, pastedTexts) : text
 
-			setRespondedToAsk(pendingAsk.ts)
-			setTextInput("")
-			setCursorPos(0)
-			setPastedTexts(new Map()) // Clear stored pastes
-			pasteCounterRef.current = 0
-			// Clear persisted state
-			inputStateStorage.delete(storageKey)
-
 			try {
-				await ctrl.task.handleWebviewAskResponse(responseType, expandedText)
+				const accepted = await task.handleWebviewAskResponse(responseType, expandedText, undefined, undefined, identity)
+				if (!accepted) return
+				// Do not erase a draft for a different ask that appeared while sending.
+				if (displayedAskRef.current?.askId === identity.askId && displayedAskRef.current?.taskId === identity.taskId) {
+					setRespondedToAsk(identity.askId)
+					setTextInput("")
+					setCursorPos(0)
+					setPastedTexts(new Map())
+					pasteCounterRef.current = 0
+					inputStateStorage.delete(storageKey)
+				}
 			} catch {
 				// Controller may be disposed
+			} finally {
+				if (respondingAskRef.current === identity.askId) respondingAskRef.current = undefined
 			}
 		},
 		[ctrl, pendingAsk, pastedTexts, storageKey],
@@ -957,7 +976,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 				case "new_task":
 					if (pendingAsk?.ask === "new_task") {
 						// Model called new_task tool - create new task with context
-						setRespondedToAsk(pendingAsk.ts)
+						setRespondedToAsk(pendingAsk.askId ?? null)
 						setTextInput("")
 						setCursorPos(0)
 						await ctrl.initTask(pendingAsk.text || "")
@@ -1022,6 +1041,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 	// When taskId is also provided, this sends the prompt to resume the existing task
 	// When no taskId, this creates a new task with the prompt
 	useEffect(() => {
+		let cancelled = false
 		const autoSubmit = async () => {
 			if (!initialPrompt && (!initialImages || initialImages.length === 0)) {
 				return
@@ -1035,6 +1055,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 			// Small delay to ensure TaskContext subscription is set up
 			// TaskContextProvider's useEffect needs to override postStateToWebview first
 			await new Promise((resolve) => setTimeout(resolve, 100))
+			if (cancelled) return
 
 			try {
 				// Set terminal title to the task prompt
@@ -1043,22 +1064,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
 				}
 
 				if (taskId) {
-					// Resuming an existing task with a prompt - wait for task to load first
-					// The task loading happens in the other useEffect via showTaskWithId
-					// We need to wait for it to complete before sending the resume message
-					const task = await waitFor(() => ctrl.task, 5000)
-
-					if (task) {
-						// Send the prompt as a message to resume the task
-						await task.handleWebviewAskResponse("messageResponse", initialPrompt || "")
-					} else {
-						// Task failed to load, fall back to creating new task
-						Logger.error(`Failed to load task ${taskId} for resume, creating new task instead`)
-						await ctrl.initTask(
-							initialPrompt || "",
-							initialImages && initialImages.length > 0 ? initialImages : undefined,
-						)
-					}
+					// A loaded Task exists before its resume ask is ready. Capture the
+					// requested task and its exact resume token together, never a tool ask.
+					let observedTask = ctrl.task?.taskId === taskId ? ctrl.task : undefined
+					const target = await waitFor(() => {
+						const task = ctrl.task
+						if (observedTask && task !== observedTask) return { task: observedTask, identity: undefined }
+						if (task?.taskId !== taskId) return undefined
+						observedTask ??= task
+						const identity =
+							task.getPendingAskIdentity("resume_task") ?? task.getPendingAskIdentity("resume_completed_task")
+						return identity ? { task, identity } : undefined
+					}, 5000)
+					if (cancelled) return
+					if (!target?.identity || ctrl.task !== target.task) throw new Error(`Task ${taskId} is no longer ready to resume`)
+					const accepted = await target.task.handleWebviewAskResponse(
+						"messageResponse",
+						initialPrompt || "",
+						initialImages,
+						undefined,
+						target.identity,
+					)
+					if (!accepted) throw new Error(`Task ${taskId} resume request expired`)
 				} else {
 					// New task - use initTask
 					// initialImages are already data URLs from index.ts processing
@@ -1073,6 +1100,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
 		}
 
 		autoSubmit()
+		return () => {
+			cancelled = true
+		}
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, []) // Only run once on mount
 

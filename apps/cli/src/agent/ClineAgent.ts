@@ -52,6 +52,7 @@ import { FileEditProvider } from "@/integrations/editor/FileEditProvider"
 import { openAiCodexOAuthManager } from "@/integrations/openai-codex/oauth"
 import { StandaloneTerminalManager } from "@/integrations/terminal/index.js"
 import { AuthService } from "@/services/auth/AuthService.js"
+import { ErrorService } from "@/services/error/ErrorService"
 import { Logger } from "@/shared/services/Logger.js"
 import type { Mode } from "@/shared/storage/types"
 import { openExternal } from "@/utils/env"
@@ -61,6 +62,7 @@ import { ACPHostBridgeClientProvider } from "../acp/ACPHostBridgeClientProvider.
 import { AcpTerminalManager } from "../acp/AcpTerminalManager.js"
 import { isAuthConfigured } from "../utils/auth"
 import { fetchOpenRouterModels, usesOpenRouterModels } from "../utils/openrouter-models"
+import { waitFor } from "../utils/timeout"
 import { CliContextResult, initializeCliContext } from "../vscode-context.js"
 import { ClineSessionEmitter } from "./ClineSessionEmitter.js"
 import { translateMessage } from "./messageTranslator.js"
@@ -109,6 +111,7 @@ export class ClineAgent implements acp.Agent {
 	private readonly options: ClineAgentOptions
 	private readonly ctx: CliContextResult
 	private initializedStateManager?: StateManager
+	private initializedErrorService?: ErrorService
 
 	/** Map of active sessions by session ID */
 	public readonly sessions: Map<string, ClineAcpSession> = new Map()
@@ -191,6 +194,17 @@ export class ClineAgent implements acp.Agent {
 		this.initializeHostProvider(this.clientCapabilities, connection)
 		await ClineEndpoint.initialize(this.ctx.EXTENSION_DIR)
 		this.initializedStateManager = await StateManager.initialize(this.ctx.storageContext)
+		// The shared Task error/recovery path requires this service in embedded SDK
+		// processes as well as the CLI. Only dispose a service this agent owns.
+		try {
+			if (!ErrorService.isInitialized()) {
+				this.initializedErrorService = await ErrorService.initialize()
+			}
+		} catch (error) {
+			await this.initializedStateManager.dispose()
+			this.initializedStateManager = undefined
+			throw error
+		}
 
 		return {
 			protocolVersion: PROTOCOL_VERSION,
@@ -506,33 +520,71 @@ export class ClineAgent implements acp.Agent {
 			},
 		}
 		this.pendingPrompts.set(params.sessionId, pendingPrompt)
+		let waitingForLoadedResume = session.isLoadedFromHistory === true && !controller.task
 
 		let subscribedTask: typeof controller.task
-		let messageQueue = Promise.resolve()
+		let unsubscribeTask: (() => void) | undefined
+		cleanupFunctions.push(() => unsubscribeTask?.())
 		const subscribeToTask = (replayMessages: boolean) => {
 			const task = controller.task
-			if (!task || task === subscribedTask) return
+			if (task === subscribedTask) return
+			unsubscribeTask?.()
+			unsubscribeTask = undefined
 			subscribedTask = task
+			if (!task) return
+			// The core clears the retry delay after publishing its resume question.
+			// Capture the scheduled retry while attaching to the replacement Task,
+			// then bind it to that question's identity before any asynchronous work.
+			const hasScheduledAutomaticResume = task.taskState?.autoResumeDelay !== undefined
+			let automaticResumeAskId: string | undefined
+			// A detached task may still be awaiting a client permission response.
+			// Its queue must not hold the replacement task's recovery ask hostage.
+			let messageQueue = Promise.resolve()
+			const isCurrentTask = () =>
+				!pendingPrompt.cancelled &&
+				controller.task === task &&
+				subscribedTask === task &&
+				this.pendingPrompts.get(params.sessionId) === pendingPrompt
 			const onClineMessagesChanged = (change: ClineMessageChange) => {
 				// Capture the current text before later streaming events mutate the message.
-				const snapshot = { ...change, message: change.message ? { ...change.message } : undefined }
+				const snapshot = {
+					...change,
+					message: change.message ? { ...change.message } : undefined,
+				}
+				const isResumeQuestion =
+					snapshot.message?.ask === "resume_task" || snapshot.message?.ask === "resume_completed_task"
+				if (
+					hasScheduledAutomaticResume &&
+					isResumeQuestion &&
+					!snapshot.message?.partial &&
+					snapshot.message?.askId
+				) {
+					automaticResumeAskId ??= snapshot.message.askId
+					// An automatic retry continues this turn. Keep its listener and
+					// permission callbacks alive; later manual resume identities settle normally.
+					if (snapshot.message.askId === automaticResumeAskId) return
+				}
+				// This prompt supplies the loaded session's initial response itself. Its
+				// resume question must not finish the turn before that response is sent.
+				if (waitingForLoadedResume && isResumeQuestion) return
 				messageQueue = messageQueue
 					.then(async () => {
-						if (promptResolved.value || pendingPrompt.cancelled) return
+						if (promptResolved.value || !isCurrentTask()) return
 						await this.handleClineMessagesChanged(
 							params.sessionId,
 							sessionState,
 							snapshot,
 							(response) => {
-								if (!pendingPrompt.cancelled) resolvePrompt(response)
+								if (isCurrentTask()) resolvePrompt(response)
 							},
 							promptResolved,
+							isCurrentTask,
 						)
 					})
 					.catch((error) => Logger.debug("[ClineAgent] Error handling clineMessagesChanged:", error))
 			}
 			task.messageStateHandler.on("clineMessagesChanged", onClineMessagesChanged)
-			cleanupFunctions.push(() => task.messageStateHandler.off("clineMessagesChanged", onClineMessagesChanged))
+			unsubscribeTask = () => task.messageStateHandler.off("clineMessagesChanged", onClineMessagesChanged)
 			if (replayMessages) {
 				const messages = task.messageStateHandler.getClineMessages()
 				for (const message of messages) {
@@ -540,6 +592,10 @@ export class ClineAgent implements acp.Agent {
 				}
 			}
 		}
+		// The legacy core replaces the Task after a failed stream. Subscribe before
+		// initialization so automatic retries retain permission handling and manual
+		// recovery asks settle this prompt. Historical `set` events are not replayed.
+		cleanupFunctions.push(controller.onTaskChanged(() => subscribeToTask(true)))
 
 		try {
 			// Extract text content from prompt
@@ -573,10 +629,27 @@ export class ClineAgent implements acp.Agent {
 				await controller.reinitExistingTaskFromId(params.sessionId)
 				subscribeToTask(false)
 
-				// After reinit, the task should be in a waiting state (resume_task ask)
-				// Send the user's prompt as a response to continue
-				if (controller.task) {
-					await controller.task.handleWebviewAskResponse("messageResponse", textContent, imageContent, fileResources)
+				const task = controller.task
+				if (!task || task.taskId !== params.sessionId) throw new Error("Loaded task is unavailable")
+				const target = await waitFor(() => {
+					if (pendingPrompt.cancelled || controller.task !== task) return { invalid: true as const }
+					const identity =
+						task.getPendingAskIdentity("resume_task") ?? task.getPendingAskIdentity("resume_completed_task")
+					return identity ? { identity } : undefined
+				}, 10_000)
+				if (pendingPrompt.cancelled) return { stopReason: "cancelled" }
+				if (!target?.identity || controller.task !== task) throw new Error("Loaded task is not ready to resume")
+				waitingForLoadedResume = false
+				if (
+					!(await task.handleWebviewAskResponse(
+						"messageResponse",
+						textContent,
+						imageContent,
+						fileResources,
+						target.identity,
+					))
+				) {
+					throw new Error("Resume question is no longer pending")
 				}
 			} else if (hasActiveTask && controller.task) {
 				subscribeToTask(false)
@@ -584,16 +657,13 @@ export class ClineAgent implements acp.Agent {
 				Logger.debug("[ClineAgent] Continuing existing task:", controller.task.taskId)
 
 				// Find the last ask message and respond to it
-				const messages = controller.task.messageStateHandler.getClineMessages()
-				const lastAskMessage = [...messages].reverse().find((m) => m.type === "ask")
-
-				if (lastAskMessage) {
-					await controller.task.handleWebviewAskResponse("messageResponse", textContent, imageContent, fileResources)
-				} else {
-					// No pending ask - treat as new user message
-					// This shouldn't normally happen but handle gracefully
-					Logger.debug("[ClineAgent] No pending ask found, starting new task")
-					await controller.initTask(textContent, imageContent, fileResources)
+				const task = controller.task
+				const identity = task.getPendingAskIdentity()
+				if (
+					!identity ||
+					!(await task.handleWebviewAskResponse("messageResponse", textContent, imageContent, fileResources, identity))
+				) {
+					throw new Error("Task has no pending question to continue")
 				}
 			} else {
 				// Start new task
@@ -644,6 +714,7 @@ export class ClineAgent implements acp.Agent {
 		change: ClineMessageChange,
 		resolvePrompt: (response: acp.PromptResponse) => void,
 		promptResolved: { value: boolean },
+		isCurrentTask: () => boolean,
 	): Promise<void> {
 		Logger.debug("[ClineAgent] handleClineMessagesChanged:", change)
 		try {
@@ -651,7 +722,8 @@ export class ClineAgent implements acp.Agent {
 				case "add":
 					// Process the newly added message
 					if (change.message) {
-						await this.processMessageWithDelta(sessionId, sessionState, change.message)
+						await this.processMessageWithDelta(sessionId, sessionState, change.message, isCurrentTask)
+						if (!isCurrentTask()) return
 						this.checkMessageForPromptResolution(change.message, resolvePrompt, promptResolved)
 					}
 					break
@@ -659,7 +731,8 @@ export class ClineAgent implements acp.Agent {
 				case "update":
 					// Process the updated message (streaming updates)
 					if (change.message) {
-						await this.processMessageWithDelta(sessionId, sessionState, change.message)
+						await this.processMessageWithDelta(sessionId, sessionState, change.message, isCurrentTask)
+						if (!isCurrentTask()) return
 						// Also check for prompt resolution on updates - message may have transitioned from partial to complete
 						this.checkMessageForPromptResolution(change.message, resolvePrompt, promptResolved)
 					}
@@ -685,13 +758,11 @@ export class ClineAgent implements acp.Agent {
 	 * 3. Responds to Cline's ask based on the decision
 	 *
 	 * @param sessionId - The session ID
-	 * @param sessionState - The session state
 	 * @param message - The Cline ask message
 	 * @param permissionRequest - The permission request details from translateMessage
 	 */
 	private async handlePermissionRequest(
 		sessionId: string,
-		sessionState: AcpSessionState,
 		message: ClineMessageType,
 		permissionRequest: Omit<acp.RequestPermissionRequest, "sessionId">,
 	): Promise<void> {
@@ -710,73 +781,61 @@ export class ClineAgent implements acp.Agent {
 		}
 		const task = controller.task
 		const pendingPrompt = this.pendingPrompts.get(sessionId)
+		if (!message.taskId || !message.askId || message.partial) return
+		const identity = { taskId: message.taskId, askId: message.askId }
+		const toolCallId = permissionRequest.toolCall.toolCallId
+		const isCurrentRequest = () => {
+			const pending = task.getPendingAskIdentity()
+			return (
+				!pendingPrompt?.cancelled &&
+				this.pendingPrompts.get(sessionId) === pendingPrompt &&
+				controller.task === task &&
+				pending?.taskId === identity.taskId &&
+				pending?.askId === identity.askId
+			)
+		}
+		if (!isCurrentRequest()) return
 
 		const askType = message.ask as ClineAsk
 
 		try {
-			// Request permission from the client
 			const response = await this.requestPermission(sessionId, permissionRequest.toolCall, permissionRequest.options)
-			if (pendingPrompt?.cancelled || this.pendingPrompts.get(sessionId) !== pendingPrompt || controller.task !== task) {
-				return
-			}
+			if (!isCurrentRequest()) return
 
 			Logger.debug("[ClineAgent] Permission response received:", response.outcome)
-
-			// Handle the response
 			const result = handlePermissionResponse(response, askType)
+			const accepted = await task.handleWebviewAskResponse(
+				result.cancelled ? "noButtonClicked" : result.response,
+				result.text,
+				undefined,
+				undefined,
+				identity,
+			)
+			if (!accepted || pendingPrompt?.cancelled || controller.task !== task) return
 
-			// Update tool call status based on permission result
-			if (sessionState.currentToolCallId) {
-				if (result.cancelled) {
-					await this.emitSessionUpdate(sessionId, {
-						sessionUpdate: "tool_call_update",
-						toolCallId: sessionState.currentToolCallId,
-						status: "failed",
-						rawOutput: { reason: "cancelled" },
-					})
-				} else if (result.response === "noButtonClicked") {
-					await this.emitSessionUpdate(sessionId, {
-						sessionUpdate: "tool_call_update",
-						toolCallId: sessionState.currentToolCallId,
-						status: "failed",
-						rawOutput: { reason: "rejected" },
-					})
-				} else {
-					// Permission granted - mark as in_progress
-					await this.emitSessionUpdate(sessionId, {
-						sessionUpdate: "tool_call_update",
-						toolCallId: sessionState.currentToolCallId,
-						status: "in_progress",
-					})
-				}
-			}
-
-			// Respond to Cline's ask based on the permission result
-			if (result.cancelled) {
-				// Cancellation - reject the operation
-				await task.handleWebviewAskResponse("noButtonClicked")
-			} else {
-				// Pass the response to Cline
-				await task.handleWebviewAskResponse(result.response, result.text)
-			}
+			// Report the tool this permission belongs to, even if a new tool is now
+			// current. Never show a stale approval as authorization for another ask.
+			await this.emitSessionUpdate(sessionId, {
+				sessionUpdate: "tool_call_update",
+				toolCallId,
+				status: result.cancelled || result.response === "noButtonClicked" ? "failed" : "in_progress",
+				...(result.cancelled
+					? { rawOutput: { reason: "cancelled" } }
+					: result.response === "noButtonClicked"
+						? { rawOutput: { reason: "rejected" } }
+						: {}),
+			})
 		} catch (error) {
 			Logger.debug("[ClineAgent] Error handling permission request:", error)
-			if (pendingPrompt?.cancelled || this.pendingPrompts.get(sessionId) !== pendingPrompt || controller.task !== task) {
-				return
-			}
-
-			// Update tool call status to failed
-			if (sessionState.currentToolCallId) {
-				await this.emitSessionUpdate(sessionId, {
-					sessionUpdate: "tool_call_update",
-					toolCallId: sessionState.currentToolCallId,
-					status: "failed",
-					rawOutput: { error: String(error) },
-				})
-			}
-
-			// Reject the operation on error
-			await task.handleWebviewAskResponse("noButtonClicked")
+			if (!isCurrentRequest()) return
+			const accepted = await task.handleWebviewAskResponse("noButtonClicked", undefined, undefined, undefined, identity)
+			if (!accepted || pendingPrompt?.cancelled || controller.task !== task) return
+			await this.emitSessionUpdate(sessionId, {
+				sessionUpdate: "tool_call_update",
+				toolCallId,
+				status: "failed",
+				rawOutput: { error: String(error) },
+			})
 		}
 	}
 
@@ -833,6 +892,7 @@ export class ClineAgent implements acp.Agent {
 		sessionId: string,
 		sessionState: AcpSessionState,
 		message: ClineMessageType,
+		isCurrentTask: () => boolean,
 	): Promise<void> {
 		const messageKey = message.ts
 		const lastText = this.partialMessageLastContent.get(messageKey) || ""
@@ -890,6 +950,7 @@ export class ClineAgent implements acp.Agent {
 					sessionUpdate,
 					content: { type: "text", text: needsNewline ? `\n${textDelta}` : textDelta },
 				})
+				if (!isCurrentTask()) return
 			}
 
 			// Track what we've sent (use extracted text, not raw JSON)
@@ -906,6 +967,7 @@ export class ClineAgent implements acp.Agent {
 			// Send all updates produced by the translator
 			for (const update of result.updates) {
 				await this.emitSessionUpdate(sessionId, update)
+				if (!isCurrentTask()) return
 			}
 
 			// Track the toolCallId for this message so subsequent updates reuse it
@@ -918,7 +980,8 @@ export class ClineAgent implements acp.Agent {
 			if (result.requiresPermission && result.permissionRequest && !message.partial) {
 				// Handle the permission request asynchronously
 				// This will request permission from the client and respond to Cline
-				await this.handlePermissionRequest(sessionId, sessionState, message, result.permissionRequest)
+				await this.handlePermissionRequest(sessionId, message, result.permissionRequest)
+				if (!isCurrentTask()) return
 			}
 
 			// Track text content for this message (in case of future updates)
@@ -1173,6 +1236,10 @@ export class ClineAgent implements acp.Agent {
 
 		// The agent that initialized the shared runtime owns its persistent watcher.
 		// Failed or never-initialized agents must not tear down another agent's state.
+		if (this.initializedErrorService) {
+			await this.initializedErrorService.dispose()
+			this.initializedErrorService = undefined
+		}
 		if (this.initializedStateManager) {
 			await this.initializedStateManager.flushPendingState()
 			await this.initializedStateManager.dispose()

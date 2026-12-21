@@ -36,6 +36,7 @@ interface AnthropicHandlerOptions extends CommonApiHandlerOptions {
 export class AnthropicHandler implements ApiHandler {
 	private options: AnthropicHandlerOptions
 	private client: Anthropic | undefined
+	private abortController?: AbortController
 
 	constructor(options: AnthropicHandlerOptions) {
 		this.options = options
@@ -60,8 +61,29 @@ export class AnthropicHandler implements ApiHandler {
 		return this.client
 	}
 
-	@withRetry()
 	async *createMessage(systemPrompt: string, messages: ClineStorageMessage[], tools?: AnthropicTool[]): ApiStream {
+		const abortController = new AbortController()
+		this.abortController = abortController
+		try {
+			yield* this.createMessageWithSignal(systemPrompt, messages, tools, abortController.signal)
+		} finally {
+			abortController.abort()
+			if (this.abortController === abortController) this.abortController = undefined
+		}
+	}
+
+	abort(): void {
+		this.abortController?.abort()
+	}
+
+	@withRetry({ getAbortSignal: (handler: AnthropicHandler) => handler.abortController?.signal })
+	private async *createMessageWithSignal(
+		systemPrompt: string,
+		messages: ClineStorageMessage[],
+		tools: AnthropicTool[] | undefined,
+		signal: AbortSignal,
+	): ApiStream {
+		signal.throwIfAborted()
 		const client = this.ensureClient()
 
 		const model = this.getModel()
@@ -82,12 +104,12 @@ export class AnthropicHandler implements ApiHandler {
 			return (
 				client.beta.messages.create as unknown as (
 					params: BetaMessageCreateParamsStreaming & { speed: "fast" },
+					options: { signal: AbortSignal },
 				) => Promise<AsyncIterable<BetaRawMessageStreamEvent>>
-			)({
-				...body,
-				betas: fastModeBetas,
-				speed: "fast",
-			})
+			)(
+				{ ...body, betas: fastModeBetas, speed: "fast" },
+				{ signal },
+			)
 		}
 
 		const budget_tokens = this.options.thinkingBudgetTokens || 0
@@ -145,20 +167,11 @@ export class AnthropicHandler implements ApiHandler {
 
 			stream = useFastMode
 				? await createFastModeMessage(requestBody)
-				: await client.messages.create(
-						requestBody,
-						(() => {
-							// 1m context window beta header
-							if (enable1mContextWindow) {
-								return {
-									headers: {
-										"anthropic-beta": "context-1m-2025-08-07",
-									},
-								}
-							}
-							return undefined
-						})(),
-					)
+				: await client.messages.create(requestBody, {
+						signal,
+						// 1m context window beta header
+						...(enable1mContextWindow ? { headers: { "anthropic-beta": "context-1m-2025-08-07" } } : {}),
+					})
 		} else {
 			const requestBody: AnthropicMessageCreateParamsStreaming & Record<string, unknown> = {
 				model: modelId,
@@ -175,7 +188,7 @@ export class AnthropicHandler implements ApiHandler {
 				requestBody.output_config = outputConfig
 			}
 
-			stream = useFastMode ? await createFastModeMessage(requestBody) : await client.messages.create(requestBody)
+			stream = useFastMode ? await createFastModeMessage(requestBody) : await client.messages.create(requestBody, { signal })
 		}
 
 		const lastStartedToolCall = { id: "", name: "", arguments: "" }

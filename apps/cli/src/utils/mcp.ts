@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises"
 import path from "node:path"
 import { getMcpSettingsFilePath } from "@/core/storage/disk"
+import { updateMcpSettingsFile } from "@/services/mcp/McpSettingsStore"
 import { ServerConfigSchema } from "@/services/mcp/schemas"
 import { initializeCliContext } from "../vscode-context"
 
@@ -33,35 +34,6 @@ function normalizeMcpTransportType(value?: string): McpAddTransportType {
 		default:
 			throw new Error(`Invalid MCP transport type '${value}'. Valid values: stdio, http, sse.`)
 	}
-}
-
-function parseMcpSettings(content: string, settingsPath: string): Record<string, unknown> {
-	const trimmedContent = content.trim()
-	if (!trimmedContent) {
-		return { mcpServers: {} }
-	}
-
-	let parsed: unknown
-	try {
-		parsed = JSON.parse(content)
-	} catch {
-		throw new Error(`Invalid JSON in ${settingsPath}. Please fix the file and try again.`)
-	}
-
-	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-		throw new Error(`Invalid MCP settings file at ${settingsPath}. Expected a JSON object.`)
-	}
-
-	const settings = parsed as Record<string, unknown>
-	if (settings.mcpServers === undefined) {
-		settings.mcpServers = {}
-	}
-
-	if (!settings.mcpServers || typeof settings.mcpServers !== "object" || Array.isArray(settings.mcpServers)) {
-		throw new Error(`Invalid MCP settings file at ${settingsPath}. Expected 'mcpServers' to be an object.`)
-	}
-
-	return settings
 }
 
 function createMcpServerConfig(targetOrCommand: string[], transportType: McpAddTransportType): Record<string, unknown> {
@@ -138,18 +110,13 @@ export async function addMcpServerShortcut(
 	await fs.mkdir(settingsDirectoryPath, { recursive: true })
 	const settingsPath = await getMcpSettingsFilePath(settingsDirectoryPath)
 
-	const content = await fs.readFile(settingsPath, "utf-8")
-	const settings = parseMcpSettings(content, settingsPath)
-	const mcpServers = settings.mcpServers as Record<string, unknown>
-
-	if (mcpServers[trimmedName]) {
-		throw new Error(`An MCP server named '${trimmedName}' already exists.`)
-	}
-
 	const serverConfig = createMcpServerConfig(targetOrCommand, transportType)
-	mcpServers[trimmedName] = serverConfig
-
-	await fs.writeFile(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, "utf-8")
+	await updateMcpSettingsFile(settingsPath, (settings) => {
+		if (Object.hasOwn(settings.mcpServers, trimmedName)) {
+			throw new Error(`An MCP server named '${trimmedName}' already exists.`)
+		}
+		settings.mcpServers[trimmedName] = serverConfig
+	})
 
 	return {
 		serverName: trimmedName,

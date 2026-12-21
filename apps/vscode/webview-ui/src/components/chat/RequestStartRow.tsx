@@ -11,6 +11,7 @@ import { ThinkingRow } from "./ThinkingRow"
 import { TypewriterText } from "./TypewriterText"
 
 interface RequestStartRowProps {
+	failedRequestAsk?: ClineMessage
 	message: ClineMessage
 	apiRequestFailedMessage?: string
 	apiReqStreamingFailedMessage?: string
@@ -129,6 +130,7 @@ const findPrevCompletedApiReq = (messages: ClineMessage[], beforeIdx: number): n
  * Displays the current state of an active tool operation,
  */
 export const RequestStartRow: React.FC<RequestStartRowProps> = ({
+	failedRequestAsk,
 	apiRequestFailedMessage,
 	apiReqStreamingFailedMessage,
 	cost,
@@ -251,6 +253,7 @@ export const RequestStartRow: React.FC<RequestStartRowProps> = ({
 				<ErrorRow
 					apiReqStreamingFailedMessage={apiReqStreamingFailedMessage}
 					apiRequestFailedMessage={apiRequestFailedMessage}
+					askMessage={failedRequestAsk}
 					errorType="error"
 					message={message}
 				/>

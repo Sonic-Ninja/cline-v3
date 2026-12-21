@@ -9,7 +9,10 @@ const configDir = path.resolve("cline-config")
 process.env.CLINE_DIR = configDir
 process.env.NO_PROXY = "127.0.0.1,localhost"
 process.env.no_proxy = "127.0.0.1,localhost"
+const originalConsoleLog = console.log
 const { ClineAgent } = await import("cline")
+assert.equal(console.log, originalConsoleLog, "Importing the installed SDK must preserve the consumer's console.log")
+console.log("PASS: installed SDK import preserves the consumer's console.log")
 
 const [installedCli, expectedVersion] = process.argv.slice(2)
 const marker = "legacy harness package verification"
@@ -18,6 +21,8 @@ let phaseCalls = 0
 let permissionCount = 0
 let cancelRequestSeen
 const cancellationStarted = new Promise((resolve) => { cancelRequestSeen = resolve })
+let cliCancelRequestSeen
+const cliCancellationStarted = new Promise((resolve) => { cliCancelRequestSeen = resolve })
 const requests = []
 const serverErrors = []
 const sockets = new Set()
@@ -46,15 +51,29 @@ const server = createServer(async (request, response) => {
 		assert.ok(Array.isArray(input.messages) && input.messages.length >= 2)
 		requests.push({ phase, input })
 		phaseCalls += 1
-		response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" })
-		if (phase === "sdk-cancel") {
-			response.write(": waiting for client cancellation\n\n")
-			cancelRequestSeen()
+		if (phase === "cli-terminal-failure") {
+			response.writeHead(401, { "Content-Type": "application/json" })
+			response.end(JSON.stringify({ error: { message: "Fixture authentication failure", type: "invalid_request_error", code: "invalid_api_key" } }))
 			return
 		}
-		const content = phase === "sdk-write" && phaseCalls === 1
-			? `<write_to_file>\n<path>legacy-smoke.txt</path>\n<content>${marker}</content>\n</write_to_file>`
-			: `<attempt_completion>\n<result>${marker}: ${phase} completed.</result>\n</attempt_completion>`
+		response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" })
+		if (phase === "sdk-cancel" || phase === "cli-cancel") {
+			response.write(": waiting for client cancellation\n\n")
+			if (phase === "sdk-cancel") cancelRequestSeen()
+			else cliCancelRequestSeen()
+			return
+		}
+		let content = `<attempt_completion>\n<result>${marker}: ${phase} completed.</result>\n</attempt_completion>`
+		if (phase === "sdk-write" && phaseCalls === 1) {
+			content = `<write_to_file>\n<path>legacy-smoke.txt</path>\n<content>${marker}</content>\n</write_to_file>`
+		} else if (phase === "cli-tool-recovery" && phaseCalls === 1) {
+			content = "<read_file>\n<path></path>\n</read_file>"
+		} else if (phase === "cli-tool-recovery" && phaseCalls === 2) {
+			assert.match(JSON.stringify(input.messages), /required parameter|missing.*path/i, "The correction request must contain the real tool failure")
+			content = "<read_file>\n<path>legacy-smoke.txt</path>\n</read_file>"
+		} else if (phase === "cli-tool-recovery" && phaseCalls === 3) {
+			assert.match(JSON.stringify(input.messages), /legacy harness package verification/, "The real read result must reach the model")
+		}
 		const chunk = (delta, finish_reason = null) => ({ id: `legacy-${requests.length}`, object: "chat.completion.chunk", created: 1, model: "legacy-smoke", choices: [{ index: 0, delta, finish_reason }] })
 		response.write(`data: ${JSON.stringify(chunk({ role: "assistant", content }))}\n\n`)
 		response.write(`data: ${JSON.stringify(chunk({}, "stop"))}\n\n`)
@@ -69,7 +88,7 @@ server.on("connection", (socket) => { sockets.add(socket); socket.on("close", ()
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
 const baseUrl = `http://127.0.0.1:${server.address().port}/v1`
 
-async function cli(args) {
+async function cli(args, { expectedExitCode = 0, interruptWhen } = {}) {
 	return await new Promise((resolve, reject) => {
 		const child = spawn(process.execPath, [installedCli, ...args], {
 			cwd: workspace,
@@ -78,13 +97,20 @@ async function cli(args) {
 		})
 		let output = ""
 		const timer = setTimeout(() => child.kill("SIGKILL"), 45_000)
+		if (interruptWhen) interruptWhen.then(() => child.kill("SIGINT"))
 		child.stdout.on("data", (chunk) => { output += chunk })
 		child.stderr.on("data", (chunk) => { output += chunk })
 		child.on("error", (error) => { clearTimeout(timer); reject(error) })
 		child.on("close", (code, signal) => {
 			clearTimeout(timer)
-			code === 0 ? resolve(output) : reject(new Error(`CLI failed (${signal ?? code}): ${output}`))
+			code === expectedExitCode ? resolve(output) : reject(new Error(`CLI exited ${signal ?? code}, expected ${expectedExitCode}: ${output}`))
 		})
+	})
+}
+
+function jsonEvents(output) {
+	return output.split("\n").flatMap((line) => {
+		try { return [JSON.parse(line)] } catch { return [] }
 	})
 }
 
@@ -103,6 +129,7 @@ try {
 	const initialized = await timeout(agent.initialize({ protocolVersion: 1, clientCapabilities: {} }), "SDK initialization")
 	assert.equal(initialized.agentInfo.version, expectedVersion)
 	assert.equal(initialized.protocolVersion, 1)
+	assert.equal(initialized.agentCapabilities.loadSession, false, "Persistent CLI resume must not change SDK session-loading capability")
 	agent.setPermissionHandler(async (request) => {
 		permissionCount += 1
 		const allow = request.options.find((option) => option.kind === "allow_once")
@@ -151,8 +178,54 @@ try {
 	const headless = await cli(["task", "Complete this local package smoke test.", "--act", "--json", "--cwd", workspace, "--config", configDir, "--timeout", "30"])
 	assert.match(headless, /legacy harness package verification/)
 	assert.ok(requests.some((request) => request.phase === "cli-headless"))
-	assert.deepEqual(serverErrors, [], "All model requests must match the local fixture protocol")
 	console.log("PASS: installed CLI runs a headless task through the same local model protocol")
+
+	phase = "cli-tool-recovery"
+	phaseCalls = 0
+	const recovery = await cli(["task", "Read legacy-smoke.txt, correcting any tool errors, then complete.", "--act", "--yolo", "--json", "--cwd", workspace, "--config", configDir, "--timeout", "30"])
+	const recoveryEvents = jsonEvents(recovery)
+	assert.ok(recoveryEvents.some((event) => event.say === "error"), "The installed CLI must encounter a real tool error")
+	assert.ok(recoveryEvents.some((event) => event.ask === "completion_result"), "The installed CLI must wait for final completion")
+	assert.equal(phaseCalls, 3, "The agent must correct its failed call and finish")
+	console.log("PASS: installed CLI survives a recoverable tool error, executes the corrected tool, and completes")
+
+	const taskId = jsonEvents(headless).find((event) => event.type === "task_started")?.taskId
+	assert.ok(taskId, "Headless output must identify the saved task")
+	const historyPath = path.join(configDir, "data/tasks", taskId, "ui_messages.json")
+	const history = JSON.parse(await readFile(historyPath, "utf8"))
+	assert.ok(history.some((message) => message.ask === "completion_result"), "The final completion ask must be persisted before CLI exit")
+	const historicalTs = history[0].ts + 1
+	history.splice(1, 0,
+		{ ts: historicalTs, type: "ask", ask: "api_req_failed", text: "fixture historical API failure" },
+		{ ts: historicalTs + 1, type: "say", say: "error", text: "fixture historical tool error" },
+	)
+	await writeFile(historyPath, JSON.stringify(history))
+	phase = "cli-resume"
+	phaseCalls = 0
+	const resumed = await cli(["task", "Continue this saved task and produce a new completion.", "--taskId", taskId, "--act", "--json", "--cwd", workspace, "--config", configDir, "--timeout", "30"])
+	const resumedEvents = jsonEvents(resumed)
+	assert.ok(resumedEvents.some((event) => event.ask === "api_req_failed" && event.text === "fixture historical API failure"), "Saved API failure must be replayed")
+	assert.ok(resumedEvents.some((event) => event.say === "error" && event.text === "fixture historical tool error"), "Saved tool failure must be replayed")
+	assert.ok(resumedEvents.some((event) => event.say === "completion_result" && event.text.includes("cli-resume completed")), "Only a new completion may finish the resumed run")
+	assert.equal(phaseCalls, 1, "Resuming history must invoke the healthy provider")
+	console.log("PASS: installed CLI resumes a saved task past historical API/tool failures and old completion events")
+
+	phase = "cli-terminal-failure"
+	phaseCalls = 0
+	const failed = await cli(["task", "Fail if provider authentication fails.", "--act", "--json", "--cwd", workspace, "--config", configDir, "--timeout", "30"], { expectedExitCode: 1 })
+	const failedEvents = jsonEvents(failed)
+	assert.ok(failedEvents.some((event) => event.ask === "api_req_failed"), "A current terminal API failure must reach the CLI")
+	assert.ok(failedEvents.some((event) => event.type === "error"), "A current failure must produce structured failure output")
+	assert.ok(!failedEvents.some((event) => event.ask === "completion_result"), "An API failure must never be reported as successful completion")
+	console.log("PASS: installed CLI reports a current terminal provider failure with exit code 1")
+
+	phase = "cli-cancel"
+	phaseCalls = 0
+	const interrupted = await cli(["task", "Wait until interrupted.", "--act", "--json", "--cwd", workspace, "--config", configDir, "--timeout", "30"], { expectedExitCode: 130, interruptWhen: cliCancellationStarted })
+	assert.match(interrupted, /SIGINT received/)
+	assert.ok(!jsonEvents(interrupted).some((event) => event.ask === "completion_result"))
+	console.log("PASS: installed headless CLI cancellation exits 130 without reporting completion")
+	assert.deepEqual(serverErrors, [], "All model requests must match the local fixture protocol")
 } catch (error) {
 	console.error(`Runtime phase: ${phase}; model requests: ${requests.length}`)
 	for (const serverError of serverErrors) console.error(serverError)

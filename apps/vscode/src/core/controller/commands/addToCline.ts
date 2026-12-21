@@ -14,6 +14,9 @@ export async function addToCline(controller: Controller, request: CommandContext
 		return {}
 	}
 
+	// Bind notebook feedback before resolving file mentions or diagnostics.
+	const task = controller.task
+	const identity = task?.getPendingAskIdentity()
 	const filePath = request.filePath || ""
 	const fileMention = await getFileMentionFromPath(filePath)
 
@@ -31,10 +34,14 @@ export async function addToCline(controller: Controller, request: CommandContext
 	}
 
 	// Notebooks send immediately, regular adds just fill input
-	if (notebookContext && controller.task) {
-		await controller.task.handleWebviewAskResponse("messageResponse", input)
+	if (notebookContext && task) {
+		if (controller.task === task) {
+			await task.handleWebviewAskResponse("messageResponse", input, undefined, undefined, identity)
+		}
 	} else if (notebookContext) {
-		await controller.initTask(input)
+		if (!controller.task) {
+			await controller.initTask(input)
+		}
 	} else {
 		await sendAddToInputEvent(input)
 	}

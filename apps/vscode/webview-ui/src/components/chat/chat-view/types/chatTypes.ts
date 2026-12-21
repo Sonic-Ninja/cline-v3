@@ -66,6 +66,7 @@ export interface ChatState {
  * Message handlers interface
  */
 export interface MessageHandlers {
+	responseError?: string
 	executeButtonAction: (action: ButtonActionType, text?: string, images?: string[], files?: string[]) => Promise<void>
 	handleSendMessage: (text: string, images: string[], files: string[]) => Promise<void>
 	handleTaskCloseButtonClick: () => void

@@ -3,7 +3,7 @@ import { retryWithBackoff } from "@utils/retry"
 import fs from "fs/promises"
 import { globby } from "globby"
 import * as path from "path"
-import simpleGit, { type SimpleGit } from "simple-git"
+import { type SimpleGit, simpleGit } from "simple-git"
 import { telemetryService } from "@/services/telemetry"
 import { Logger } from "@/shared/services/Logger"
 import { getLfsPatterns, writeExcludesFile } from "./CheckpointExclusions"
@@ -61,7 +61,8 @@ export class GitOperations {
 		// Clean up any leftover .git_disabled directories from a previous crash/interruption.
 		// If addCheckpointFiles() was interrupted mid disable/enable cycle, nested repos may still be disabled.
 		await this.renameNestedGitRepos(false).catch((error) => {
-			Logger.warn("CheckpointTracker failed best-effort nested git cleanup during shadow git init:", error)
+			Logger.error("CheckpointTracker failed nested git cleanup during shadow git init:", error)
+			throw error
 		})
 
 		// If repo exists, just verify worktree
@@ -156,6 +157,7 @@ export class GitOperations {
 			suppressErrors: true,
 		})
 
+		const restoreErrors: string[] = []
 		// For each nested .git directory, rename it based on operation
 		for (const gitPath of gitPaths) {
 			const fullPath = path.join(this.cwd, gitPath)
@@ -171,12 +173,21 @@ export class GitOperations {
 				Logger.log(`CheckpointTracker ${disable ? "disabled" : "enabled"} nested git repo ${gitPath}`)
 			} catch (error) {
 				Logger.error(`CheckpointTracker failed to ${disable ? "disable" : "enable"} nested git repo ${gitPath}:`, error)
-				throw new Error(
-					`Failed to ${disable ? "disable" : "enable"} nested git repo ${gitPath}: ${
-						error instanceof Error ? error.message : String(error)
-					}`,
-				)
+				const message = `Failed to ${disable ? "disable" : "enable"} nested git repo ${gitPath}: ${
+					error instanceof Error ? error.message : String(error)
+				}`
+				if (disable) {
+					throw new Error(message)
+				}
+				// A locked repository must not prevent restoring other independent repositories.
+				restoreErrors.push(message)
 			}
+		}
+		if (restoreErrors.length > 0) {
+			throw new Error(
+				`${restoreErrors.join("; ")}. Git metadata remains in the .git${GIT_DISABLED_SUFFIX} directories. ` +
+					"Release any file locks and retry checkpoint initialization to restore them.",
+			)
 		}
 	}
 
@@ -231,6 +242,9 @@ export class GitOperations {
 				},
 			}).catch((error) => {
 				Logger.error("CheckpointTracker failed to re-enable nested git repos after retries:", error)
+				// A false staging result alone is only logged by some callers. Throw to stop the
+				// checkpoint and surface the recovery paths while leaving all metadata intact.
+				throw error
 			})
 		}
 	}

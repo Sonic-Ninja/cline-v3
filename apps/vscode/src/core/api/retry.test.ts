@@ -1,3 +1,5 @@
+import { strict as assert } from "node:assert"
+import { getEventListeners } from "node:events"
 import { describe, it } from "mocha"
 import "should"
 import sinon from "sinon"
@@ -233,5 +235,73 @@ describe("Retry Decorator", () => {
 				callCount.should.equal(2) // Initial attempt + 1 retry
 			}
 		})
+	})
+})
+
+describe("cancellable provider retries", () => {
+	afterEach(() => sinon.restore())
+
+	it("cancels backoff and keeps the original request signal if the handler changes", async () => {
+		const clock = sinon.useFakeTimers()
+		const original = new AbortController()
+		class Provider {
+			controller = original
+			attempts = 0
+			@withRetry({ getAbortSignal: (provider: Provider) => provider.controller.signal })
+			async *request() {
+				this.attempts++
+				throw Object.assign(new Error("rate limited"), { status: 429 })
+			}
+		}
+		const provider = new Provider()
+		const rejected = assert.rejects(provider.request().next(), /aborted/)
+		await clock.tickAsync(0)
+		assert.equal(clock.countTimers(), 1)
+		assert.equal(getEventListeners(original.signal, "abort").length, 1)
+		provider.controller = new AbortController()
+		original.abort()
+		await rejected
+		await clock.tickAsync(30_000)
+		assert.equal(provider.attempts, 1)
+		assert.equal(provider.controller.signal.aborted, false)
+		assert.equal(clock.countTimers(), 0)
+		assert.equal(getEventListeners(original.signal, "abort").length, 0)
+	})
+
+	it("does not start an already cancelled request", async () => {
+		const controller = new AbortController()
+		let attempts = 0
+		class Provider {
+			@withRetry({ getAbortSignal: () => controller.signal })
+			async *request() {
+				attempts++
+				yield "unexpected"
+			}
+		}
+		controller.abort()
+		await assert.rejects(new Provider().request().next(), /aborted/)
+		assert.equal(attempts, 0)
+	})
+
+	it("removes the abort listener after a successful retry", async () => {
+		const clock = sinon.useFakeTimers()
+		const controller = new AbortController()
+		class Provider {
+			attempts = 0
+			@withRetry({ getAbortSignal: () => controller.signal })
+			async *request() {
+				if (++this.attempts === 1) {
+					throw Object.assign(new Error("rate limited"), { status: 429 })
+				}
+				yield "success"
+			}
+		}
+		const provider = new Provider()
+		const result = provider.request().next()
+		await clock.tickAsync(1000)
+		assert.deepEqual(await result, { done: false, value: "success" })
+		assert.equal(provider.attempts, 2)
+		assert.equal(clock.countTimers(), 0)
+		assert.equal(getEventListeners(controller.signal, "abort").length, 0)
 	})
 })

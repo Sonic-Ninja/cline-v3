@@ -393,7 +393,7 @@ async function runTaskInPlainTextMode(
 
 	// Ensure stdout is fully drained before exiting - critical for piping
 	await drainStdout()
-	exit(success ? 0 : 1)
+	exit(shutdownExitCode ?? (success ? 0 : 1))
 }
 
 /**
@@ -413,6 +413,7 @@ function createInkCleanup(ctx: CliContext, onTaskError?: () => boolean): () => P
 // Track active context for graceful shutdown
 let activeContext: CliContext | null = null
 let isShuttingDown = false
+let shutdownExitCode: number | undefined
 // Track if we're in plain text mode (no Ink UI) - set by runTask when piped stdin detected
 let isPlainTextMode = false
 let activeKanbanProcess: ChildProcess | null = null
@@ -525,7 +526,7 @@ function onUnhandledException(reason: unknown, context: string) {
 }
 
 function setupSignalHandlers() {
-	const shutdown = async (signal: string) => {
+	const shutdown = async (signal: NodeJS.Signals) => {
 		if (activeKanbanProcess) {
 			if (isShuttingDown) {
 				requestKanbanProcessShutdown("SIGKILL")
@@ -542,6 +543,7 @@ function setupSignalHandlers() {
 			process.exit(1)
 		}
 		isShuttingDown = true
+		shutdownExitCode = isPlainTextMode ? resolveProcessExitCode(null, signal) : 0
 
 		// Notify components to hide UI before shutdown
 		shutdownEvent.fire()
@@ -583,7 +585,7 @@ function setupSignalHandlers() {
 			// Best effort cleanup
 		}
 
-		process.exit(0)
+		process.exit(shutdownExitCode)
 	}
 
 	process.on("SIGINT", () => shutdown("SIGINT"))

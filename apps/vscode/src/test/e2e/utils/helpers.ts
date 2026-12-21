@@ -3,9 +3,9 @@ import { mkdtempSync, type PathLike, type RmOptions, readdirSync, rmSync } from 
 import * as os from "node:os"
 import * as path from "node:path"
 import { type ElectronApplication, expect, type Frame, type Page, test } from "@playwright/test"
-import { downloadAndUnzipVSCode, SilentReporter } from "@vscode/test-electron"
 import { _electron } from "playwright"
 import { ClineApiServerMock } from "../fixtures/server"
+import { getVSCodeExecutable, VSCODE_VERSION } from "./runtime.cjs"
 
 interface E2ETestDirectories {
 	workspaceDir: string
@@ -373,7 +373,7 @@ export const e2e = test
 	})
 	.extend<{ openVSCode: (workspacePath: string) => Promise<ElectronApplication> }>({
 		openVSCode: async ({ userDataDir, channel }, use, testInfo) => {
-			const executablePath = await downloadAndUnzipVSCode(channel, undefined, new SilentReporter())
+			const executablePath = await getVSCodeExecutable({ version: channel === "stable" ? VSCODE_VERSION : channel })
 
 			await use(async (workspacePath: string) => {
 				// Create isolated Cline data directory for this test

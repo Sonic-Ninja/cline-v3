@@ -301,13 +301,22 @@ function translateSayMessage(
 			}
 			break
 
-		case "api_req_started":
-			// API request started - could be shown as agent thinking
-			// updates.push({
-			// 	sessionUpdate: "agent_thought_chunk",
-			// 	content: { type: "text", text: "Making API Request" },
-			// })
+		case "api_req_started": {
+			// Final stream failures are stored on the original request row, including
+			// idle timeouts that pause for manual recovery. Surface them to SDK clients.
+			try {
+				const request = JSON.parse(message.text || "{}")
+				if (request.cancelReason === "streaming_failed" && typeof request.streamingFailedMessage === "string") {
+					updates.push({
+						sessionUpdate: "agent_message_chunk",
+						content: { type: "text", text: request.streamingFailedMessage },
+					})
+				}
+			} catch {
+				// A partial or malformed request row must not break the message stream.
+			}
 			break
+		}
 
 		case "api_req_finished":
 			// API request finished - no specific update needed

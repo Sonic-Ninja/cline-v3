@@ -149,15 +149,42 @@ const JP_SUPPORTED_CRIS_MODELS = [
 // https://docs.anthropic.com/en/api/claude-on-amazon-bedrock
 export class AwsBedrockHandler implements ApiHandler {
 	private options: AwsBedrockHandlerOptions
+	private abortController?: AbortController
 
 	constructor(options: AwsBedrockHandlerOptions) {
 		this.options = options
 	}
 
-	@withRetry({ maxRetries: 4 })
+	abort(): void {
+		this.abortController?.abort()
+	}
+
 	async *createMessage(systemPrompt: string, messages: ClineStorageMessage[], tools?: ClineTool[]): ApiStream {
+		this.abort()
+		const controller = new AbortController()
+		this.abortController = controller
+		try {
+			for await (const chunk of this.createMessageWithSignal(systemPrompt, messages, controller.signal, tools)) {
+				controller.signal.throwIfAborted()
+				yield chunk
+			}
+		} finally {
+			controller.abort()
+			if (this.abortController === controller) this.abortController = undefined
+		}
+	}
+
+	@withRetry({ maxRetries: 4, getAbortSignal: (_handler, args) => args[2] as AbortSignal })
+	private async *createMessageWithSignal(
+		systemPrompt: string,
+		messages: ClineStorageMessage[],
+		abortSignal: AbortSignal,
+		tools?: ClineTool[],
+	): ApiStream {
+		abortSignal.throwIfAborted()
 		// cross region inference requires prefixing the model id with the region
 		const rawModelId = await this.getModelId()
+		abortSignal.throwIfAborted()
 
 		const modelId = rawModelId.endsWith(CLAUDE_SONNET_1M_SUFFIX)
 			? rawModelId.slice(0, -CLAUDE_SONNET_1M_SUFFIX.length)
@@ -175,29 +202,29 @@ export class AwsBedrockHandler implements ApiHandler {
 
 		// Check if this is an Amazon Nova model
 		if (baseModelId.includes("amazon.nova")) {
-			yield* this.createNovaMessage(systemPrompt, messages, modelId, model, tools)
+			yield* this.createNovaMessage(systemPrompt, messages, modelId, model, abortSignal, tools)
 			return
 		}
 
 		if (baseModelId.includes("openai")) {
-			yield* this.createOpenAIMessage(systemPrompt, messages, modelId, model, tools)
+			yield* this.createOpenAIMessage(systemPrompt, messages, modelId, model, abortSignal, tools)
 			return
 		}
 
 		// Check if this is a Qwen model
 		if (baseModelId.includes("qwen")) {
-			yield* this.createQwenMessage(systemPrompt, messages, modelId, model, tools)
+			yield* this.createQwenMessage(systemPrompt, messages, modelId, model, abortSignal, tools)
 			return
 		}
 
 		// Check if this is a Deepseek model
 		if (baseModelId.includes("deepseek")) {
-			yield* this.createDeepseekMessage(systemPrompt, messages, modelId, model, tools)
+			yield* this.createDeepseekMessage(systemPrompt, messages, modelId, model, abortSignal, tools)
 			return
 		}
 
 		// Default: Use Anthropic Converse API for all Anthropic models
-		yield* this.createAnthropicMessage(systemPrompt, messages, modelId, model, enable1mContextWindow, tools)
+		yield* this.createAnthropicMessage(systemPrompt, messages, modelId, model, enable1mContextWindow, abortSignal, tools)
 	}
 
 	getModel(): { id: string; info: ModelInfo } {
@@ -386,10 +413,12 @@ export class AwsBedrockHandler implements ApiHandler {
 		messages: ClineStorageMessage[],
 		modelId: string,
 		model: { id: string; info: ModelInfo },
+		abortSignal: AbortSignal,
 		_tools?: ClineTool[],
 	): ApiStream {
 		// Get Bedrock client with proper credentials
 		const client = await this.getBedrockClient()
+		abortSignal.throwIfAborted()
 
 		// Format prompt for DeepSeek R1 according to documentation
 		const formattedPrompt = this.formatDeepseekR1Prompt(systemPrompt, messages)
@@ -414,7 +443,7 @@ export class AwsBedrockHandler implements ApiHandler {
 		const TOKEN_REPORT_THRESHOLD = 100 // Report usage after accumulating this many tokens
 
 		// Execute the streaming request
-		const response = await client.send(command)
+		const response = await client.send(command, { abortSignal })
 
 		if (response.body) {
 			for await (const chunk of response.body) {
@@ -610,10 +639,15 @@ export class AwsBedrockHandler implements ApiHandler {
 	 * Executes a Converse API stream command and handles the response
 	 * Common implementation for both Anthropic and Nova models
 	 */
-	private async *executeConverseStream(command: ConverseStreamCommand, modelInfo: ModelInfo): ApiStream {
+	private async *executeConverseStream(
+		command: ConverseStreamCommand,
+		modelInfo: ModelInfo,
+		abortSignal?: AbortSignal,
+	): ApiStream {
 		try {
 			const client = await this.getBedrockClient()
-			const response = await client.send(command)
+			abortSignal?.throwIfAborted()
+			const response = await client.send(command, { abortSignal })
 
 			if (response.stream) {
 				// Buffer content by contentBlockIndex to handle multi-block responses correctly
@@ -907,6 +941,7 @@ export class AwsBedrockHandler implements ApiHandler {
 		modelId: string,
 		model: { id: string; info: ModelInfo },
 		enable1mContextWindow: boolean,
+		abortSignal: AbortSignal,
 		tools?: ClineTool[],
 	): ApiStream {
 		// Format messages for Anthropic model using unified formatter
@@ -964,7 +999,7 @@ export class AwsBedrockHandler implements ApiHandler {
 		})
 
 		// Execute the streaming request using unified handler
-		yield* this.executeConverseStream(command, model.info)
+		yield* this.executeConverseStream(command, model.info, abortSignal)
 	}
 
 	/**
@@ -1154,6 +1189,7 @@ export class AwsBedrockHandler implements ApiHandler {
 		messages: ClineStorageMessage[],
 		modelId: string,
 		model: { id: string; info: ModelInfo },
+		abortSignal: AbortSignal,
 		tools?: ClineTool[],
 	): ApiStream {
 		// Format messages for Nova model using unified formatter
@@ -1185,7 +1221,7 @@ export class AwsBedrockHandler implements ApiHandler {
 		})
 
 		// Execute the streaming request using unified handler
-		yield* this.executeConverseStream(command, model.info)
+		yield* this.executeConverseStream(command, model.info, abortSignal)
 	}
 
 	/**
@@ -1197,10 +1233,12 @@ export class AwsBedrockHandler implements ApiHandler {
 		messages: ClineStorageMessage[],
 		modelId: string,
 		model: { id: string; info: ModelInfo },
+		abortSignal: AbortSignal,
 		tools?: ClineTool[],
 	): ApiStream {
 		// Get Bedrock client with proper credentials
 		const client = await this.getBedrockClient()
+		abortSignal.throwIfAborted()
 
 		// Format messages for Converse API
 		const formattedMessages = this.formatMessagesForConverseAPI(messages)
@@ -1227,7 +1265,7 @@ export class AwsBedrockHandler implements ApiHandler {
 			let outputTokens = 0
 
 			// Execute the non-streaming request
-			const response = await client.send(command)
+			const response = await client.send(command, { abortSignal })
 
 			// Extract the complete response text and reasoning content
 			let fullText = ""
@@ -1307,6 +1345,7 @@ export class AwsBedrockHandler implements ApiHandler {
 				}
 			}
 		} catch (error) {
+			abortSignal.throwIfAborted()
 			Logger.error("Error with OpenAI model via Converse API:", error)
 
 			// Try to extract more detailed error information
@@ -1335,10 +1374,12 @@ export class AwsBedrockHandler implements ApiHandler {
 		messages: ClineStorageMessage[],
 		modelId: string,
 		model: { id: string; info: ModelInfo },
+		abortSignal: AbortSignal,
 		tools?: ClineTool[],
 	): ApiStream {
 		// Get Bedrock client with proper credentials
 		const client = await this.getBedrockClient()
+		abortSignal.throwIfAborted()
 
 		// Format messages for Converse API
 		const formattedMessages = this.formatMessagesForConverseAPI(messages)
@@ -1365,7 +1406,7 @@ export class AwsBedrockHandler implements ApiHandler {
 			let outputTokens = 0
 
 			// Execute the non-streaming request
-			const response = await client.send(command)
+			const response = await client.send(command, { abortSignal })
 
 			// Extract the complete response text and reasoning content
 			let fullText = ""
@@ -1445,6 +1486,7 @@ export class AwsBedrockHandler implements ApiHandler {
 				}
 			}
 		} catch (error) {
+			abortSignal.throwIfAborted()
 			Logger.error("Error with Qwen model via Converse API:", error)
 
 			// Try to extract more detailed error information

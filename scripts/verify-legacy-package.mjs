@@ -72,7 +72,7 @@ try {
 	assert.equal(packResult.length, 1, "npm pack must produce exactly one package")
 	const tarball = path.join(consumer, packResult[0].filename)
 	await runNpm(["install", "--no-audit", "--no-fund", tarball, `typescript@${ts.version}`, `@types/node@${nodeTypes.version}`], { timeoutMs: 600_000 })
-	for (const fixture of ["consumer.ts", "runtime.mjs"]) {
+	for (const fixture of ["consumer.ts", "runtime.mjs", "streaming.mjs", "mcp-settings.mjs"]) {
 		await copyFile(path.join(fixtureDir, fixture), path.join(consumer, fixture))
 	}
 	await writeFile(path.join(consumer, "tsconfig.json"), JSON.stringify({
@@ -89,6 +89,8 @@ try {
 	console.log("PASS: installed CLI version and help")
 	await mkdir(path.join(consumer, "workspace"))
 	await run(process.execPath, ["runtime.mjs", installedCli, pkg.version], { forwardStdout: true })
+	await run(process.execPath, ["streaming.mjs", installedCli], { forwardStdout: true })
+	await run(process.execPath, ["mcp-settings.mjs", installedCli], { forwardStdout: true })
 	const artifact = path.join(cli, "dist", packResult[0].filename)
 	await copyFile(tarball, artifact)
 	console.log(`Verified package: ${artifact}`)

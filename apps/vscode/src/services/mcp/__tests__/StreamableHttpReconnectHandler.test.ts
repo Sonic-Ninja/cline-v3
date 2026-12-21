@@ -9,12 +9,13 @@ import {
 } from "../StreamableHttpReconnectHandler"
 
 /** Build a mock connection object whose status can be inspected. */
-function makeConnection(overrides: Partial<{ status: string; disabled: boolean; uid: string }> = {}) {
+function makeConnection(overrides: Partial<{ status: string; disabled: boolean; uid: string; oauthAuthStatus: string }> = {}) {
 	return {
 		server: {
 			status: overrides.status ?? "connected",
 			disabled: overrides.disabled ?? false,
 			uid: overrides.uid ?? "uid-123",
+			oauthAuthStatus: overrides.oauthAuthStatus ?? "authenticated",
 		},
 	}
 }
@@ -170,7 +171,7 @@ describe("StreamableHttpReconnectHandler", () => {
 
 		// The partial connection should be marked disconnected
 		partialConn.server.status.should.equal("disconnected")
-		cbs.stubs.deleteServerKey.calledWith("uid-partial").should.be.true()
+		cbs.stubs.deleteServerKey.called.should.be.false()
 		cbs.stubs.appendErrorMessage.calledOnce.should.be.true()
 		cbs.stubs.appendErrorMessage.firstCall.args[1].should.equal("transport error")
 	})
@@ -207,7 +208,7 @@ describe("StreamableHttpReconnectHandler", () => {
 		await handler.handleError(new Error("final error"))
 
 		conn.server.status.should.equal("disconnected")
-		cbs.stubs.deleteServerKey.calledWith("uid-123").should.be.true()
+		cbs.stubs.deleteServerKey.called.should.be.false()
 		cbs.stubs.appendErrorMessage.calledOnce.should.be.true()
 		cbs.stubs.connectToServer.called.should.be.false()
 	})
@@ -264,6 +265,41 @@ describe("StreamableHttpReconnectHandler", () => {
 
 		await handler.handleError(new Error("err"))
 
+		cbs.stubs.deleteConnection.called.should.be.false()
+		cbs.stubs.connectToServer.called.should.be.false()
+	})
+
+	it("does not overwrite authentication-required state during reconnect backoff", async () => {
+		const conn = makeConnection()
+		const cbs = makeCallbacks(conn)
+		cbs.stubs.delay.callsFake(async () => {
+			conn.server.oauthAuthStatus = "unauthenticated"
+			conn.server.status = "disconnected"
+		})
+		await new StreamableHttpReconnectHandler("test-server", cbs, TEST_CONFIG).handleError(new Error("temporary loss"))
+		cbs.stubs.deleteConnection.called.should.be.false()
+		cbs.stubs.connectToServer.called.should.be.false()
+		conn.server.status.should.equal("disconnected")
+	})
+
+	it("cancels a pending backoff promptly on disposal without reconnecting", async () => {
+		const cbs = makeCallbacks()
+		let started!: () => void
+		const waiting = new Promise<void>((resolve) => {
+			started = resolve
+		})
+		cbs.stubs.delay.callsFake(
+			(_ms: number, signal: AbortSignal) =>
+				new Promise<void>((resolve) => {
+					signal.addEventListener("abort", () => resolve(), { once: true })
+					started()
+				}),
+		)
+		const handler = new StreamableHttpReconnectHandler("test-server", cbs, TEST_CONFIG)
+		const running = handler.handleError(new Error("temporary loss"))
+		await waiting
+		handler.dispose()
+		await running
 		cbs.stubs.deleteConnection.called.should.be.false()
 		cbs.stubs.connectToServer.called.should.be.false()
 	})

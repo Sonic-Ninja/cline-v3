@@ -1141,7 +1141,15 @@ describe("AwsBedrockHandler", () => {
 			]
 
 			// Consume the generator to trigger createAnthropicMessage
-			const gen = handler["createAnthropicMessage"]("system prompt", [], "test-model", handler.getModel(), false, tools)
+			const gen = handler["createAnthropicMessage"](
+				"system prompt",
+				[],
+				"test-model",
+				handler.getModel(),
+				false,
+				new AbortController().signal,
+				tools,
+			)
 			for await (const _ of gen) {
 				// drain
 			}

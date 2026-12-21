@@ -112,6 +112,8 @@ message AskResponseRequest {
   string text = 3;
   repeated string images = 4;
   repeated string files = 5;
+  string task_id = 6;
+  string ask_id = 7;
 }
 
 // Request for executing a quick win task

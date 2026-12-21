@@ -413,6 +413,7 @@ export abstract class DiffViewProvider {
 			// This is a load-bearing save statement- even though the file is saved and then immediately deleted.
 			// In vscode, it will not close the diff editor correctly if the file is not saved.
 			await this.saveDocument()
+			await this.verifyRollbackSave()
 			await this.closeAllDiffViews()
 			await fs.rm(this.absolutePath, { force: true })
 			Logger.log(`File ${this.absolutePath} has been deleted.`)
@@ -435,6 +436,7 @@ export abstract class DiffViewProvider {
 			await this.replaceText(this.originalContent ?? "", { startLine: 0, endLine: lineCount }, undefined)
 
 			await this.saveDocument()
+			await this.verifyRollbackSave(this.originalContent ?? "")
 			Logger.log(`File ${this.absolutePath} has been reverted to its original content.`)
 			if (this.documentWasOpen) {
 				openFile(this.absolutePath, true)
@@ -444,6 +446,25 @@ export abstract class DiffViewProvider {
 
 		// edit is done
 		await this.reset()
+	}
+
+	/**
+	 * Hosts can report a no-op or failed save without throwing. Verify both the editor
+	 * and disk before closing the editor or discarding the only rollback snapshot.
+	 */
+	private async verifyRollbackSave(expectedContent?: string): Promise<void> {
+		const documentContent = await this.getDocumentText()
+		const diskContent = iconv.decode(await fs.readFile(this.absolutePath!), this.fileEncoding)
+		if (
+			documentContent === undefined ||
+			diskContent !== documentContent ||
+			(expectedContent !== undefined && documentContent !== expectedContent)
+		) {
+			throw new Error(
+				`Could not restore ${this.relPath}: the editor and saved file do not match the rollback content. ` +
+					"The original content has been retained. Resolve save errors or save-time formatting and retry reverting the edit.",
+			)
+		}
 	}
 
 	async scrollToFirstDiff() {

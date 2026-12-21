@@ -217,7 +217,8 @@ describe("AnthropicHandler", () => {
 			const requestOptions = standardCreate.firstCall.args[1] as Record<string, any>
 			requestBody.model.should.equal("claude-opus-4-7")
 			requestBody.thinking.should.deepEqual({ type: "adaptive" })
-			requestOptions.should.deepEqual({
+			requestOptions.signal.should.be.instanceOf(AbortSignal)
+			requestOptions.should.containDeep({
 				headers: {
 					"anthropic-beta": "context-1m-2025-08-07",
 				},

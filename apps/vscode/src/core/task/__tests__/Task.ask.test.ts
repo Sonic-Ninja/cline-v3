@@ -44,6 +44,43 @@ function createFakeTask(taskState: {
 }
 
 describe("Task.ask", () => {
+	it("keeps controller shutdown pending until MCP resources finish closing", async () => {
+		let release!: () => void
+		let started = false
+		let settled = false
+		const closing = new Promise<void>((resolve) => {
+			release = resolve
+		})
+		const controller = {
+			clearTask: async () => undefined,
+			mcpHub: {
+				dispose: () => {
+					started = true
+					return closing
+				},
+			},
+		} as unknown as Controller
+		const pending = Controller.prototype.dispose.call(controller).then(() => {
+			settled = true
+		})
+		await flushMicrotasks()
+		assert.equal(started, true)
+		assert.equal(settled, false)
+		release()
+		await pending
+		assert.equal(settled, true)
+	})
+
+	it("propagates an MCP cleanup failure through controller shutdown", async () => {
+		const failure = Promise.reject(new Error("MCP cleanup failed"))
+		void failure.catch(() => {})
+		const controller = {
+			clearTask: async () => undefined,
+			mcpHub: { dispose: () => failure },
+		} as unknown as Controller
+		await assert.rejects(Controller.prototype.dispose.call(controller), /MCP cleanup failed/)
+	})
+
 	for (const askType of ["resume_task", "resume_completed_task"] as const) {
 		it(`stops a pending ${askType} when its controller permanently clears the task`, async () => {
 			const clock = sinon.useFakeTimers()
@@ -62,10 +99,15 @@ describe("Task.ask", () => {
 					taskState.abort = true
 				},
 			})
-			const controller = {
+			const controller = Object.assign(Object.create(Controller.prototype), {
 				task: task as typeof task | undefined,
 				stateManager: { clearTaskSettings: async () => undefined },
-			}
+				taskChangeListeners: new Set<() => void>(),
+			}) as Controller
+			let notified = false
+			controller.onTaskChanged(() => {
+				notified = controller.task === undefined
+			})
 
 			try {
 				const askPromise = Task.prototype.ask.call(task as unknown as Task, askType)
@@ -76,6 +118,7 @@ describe("Task.ask", () => {
 
 				await Controller.prototype.clearTask.call(controller as unknown as Controller)
 				assert.equal(controller.task, undefined)
+				assert.equal(notified, true)
 				assert.equal(taskState.abandoned, true)
 				await clock.tickAsync(100)
 				await rejection

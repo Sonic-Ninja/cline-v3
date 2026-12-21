@@ -1,16 +1,17 @@
-# Legacy harness integration validation
+# Legacy harness priority-fix validation
 
-Date: December 20, 2026. Branch: `integration/legacy-harness`.
+Date: December 21, 2026. Branch: `fix/legacy-priority-bugs`, targeting `integration/legacy-harness`.
 
 ## Provenance and scope
 
+- Integration base: `cf3f3f7c3fb545788e86771eea08380ba2bd7c61`.
 - Extension: upstream v3.89.2, commit `e1bdeeff68e95734901c7a4b3a31753bae54a634`.
 - CLI and bundled SDK: upstream CLI v2.18.0, commit `86f463496cc814cf0055dbca4132b7f827425c53`.
-- Canonical runtime: `apps/vscode/src/core/task` and its controller/services. Both CLI and SDK esbuild input manifests verify this source is bundled and the replacement `sdk/packages` engine is absent.
-- Fork identities: extension `sonic-ninja.cline-legacy` version 3.89.2; local npm tarball `cline` version 2.18.0-legacy.1. The npm package is private to prevent accidental registry publishing.
-- Runtime target: Node.js 22. Validation uses Linux x64. CLI bundles target Node 22.
+- Canonical runtime: `apps/vscode/src/core/task`, controller and services. CLI and SDK bundle-input verification requires this source and rejects the replacement SDK engine.
+- Fork identities remain `sonic-ninja.cline-legacy` 3.89.2 and private npm package `cline` 2.18.0-legacy.1.
+- Local environment: Linux x64, Node 22.24.0, npm 10.9.9. The original release-reference branches are preserved.
 
-The integration also fixes legacy SDK prompt cancellation/continuation, watcher cleanup, and polling waits left behind when a task is permanently disposed. Regular aborted tasks can still display resume prompts; expected cancellation is consumed only for detached tasks, while unexpected errors remain visible. ACP protocol support is pinned to `@agentclientprotocol/sdk` 0.21.1, the earliest checked release with NodeNext-compatible public declarations; the Cline task/controller harness remains the v3 source.
+Changes and investigation boundaries are mapped to all nine fork issues in [legacy-priority-fixes.md](docs/legacy-priority-fixes.md). [legacy-streaming.md](docs/legacy-streaming.md) documents idle timeout and cancellation behavior.
 
 ## Reproduce
 
@@ -19,39 +20,58 @@ npm run setup
 npm run verify
 ```
 
-The combined workflow installs pinned dependencies, generates protocol bindings, typechecks source, runs unit tests, builds the products, packages the VSIX, and installs the CLI/SDK tarball in a clean consumer. The tarball consumer typechecks declarations with `strict: true` and `skipLibCheck: false` and runs the real SDK with a deterministic loopback model endpoint.
+`setup` performs clean, lockfile-based installs for the extension, webview and CLI. `verify` generates protocol bindings, strictly typechecks source, runs the extension and CLI/SDK test suites, builds production bundles and SDK declarations, packages the VSIX, and tests a newly installed npm tarball in an independent consumer. CI captures setup and verification logs with pipefail enabled.
 
-## Results
+## Prior verification (before approval/E2E follow-up)
 
 | Check | Result |
 | --- | --- |
-| CLI production build, source typecheck, and SDK declaration emit | Passed |
-| Final CLI/SDK bundle rebuild under Node 22.24.0 | Passed; canonical legacy Task verified in both bundles |
-| Extension unit suite under Node 22.24.0 | Passed on the final source: 1,477 tests; 4 upstream pending tests |
-| CLI unit suite under Node 22.24.0 | Passed: 431 tests across 28 files |
-| Extension registry/manifest consistency | Passed: 3 tests, included in extension total |
-| SDK lifecycle regressions | Passed: 11 tests, included in CLI total |
-| Shared StateManager lifecycle after shutdown fix | Passed: 2 focused tests |
-| Task ask/resume/disposal lifecycle | Passed: 11 focused tests |
-| ACP terminal numeric output limits | Passed: 5 tests, included in CLI total |
-| Final VSIX production build and package | Passed: source and webview typechecks, webview production build, lint/proto lint, extension bundle, VSIX creation and archive inspection |
-| Clean-consumer tarball checks | Passed: fresh npm install, strict NodeNext declarations, CLI version/help/auth/headless execution, SDK permission/file-write loop, continuation, cancelled-prompt settlement, shutdown and natural process exit |
-| Staged-change secret scan | Passed with gitleaks 8.24.2; the Git commit hook repeats the scan and source typechecks |
+| Clean lockfile-based installs: extension, webview, CLI | Passed |
+| Strict source checks: extension, webview, CLI/SDK | Passed |
+| Extension suite using the default typed test loader | 1,682 passed; 4 inherited live-Ollama cases pending |
+| CLI/SDK suite | 463 passed across 29 files |
+| Production CLI executable and SDK runtime bundle | Passed |
+| SDK declaration packaging | Passed; 4 checked declaration files |
+| Extension production bundle and VSIX | Passed; source/webview checks, lint/proto lint, production bundle and 110-file VSIX (9.89 MB) |
+| Fresh-installed CLI/SDK consumer and recovery fixtures | Passed; strict declarations, CLI/SDK behavior, recovery, cancellation, stalled streams and MCP persistence |
+| Staged secret scan | Passed with gitleaks 8.24.2; repeated by the commit hook |
 
-Initial concurrent runs exposed two extension hook-test timeouts and an unbounded CLI import timeout. The final Node 22 extension run passed unchanged timeouts; bounding CLI workers to two resolved the import timeout. A final CLI source-import check also exceeded its 30-second limit when compiler work overlapped. The unchanged default two-worker suite was rerun in a quiet environment and passed all 431 tests. The restored ChatView test mock also needed to preserve the newly used `child_process.execFile` export. Its seven tests and the full CLI rerun pass.
+Verification ran in sequential stages. The initial full run passed source checks and the extension suite, then exposed a cold Vite source-import timeout in the CLI tests. The next CLI run exposed a fixed-60ms shutdown-render assertion. The import budget is now bounded at 120 seconds without changing its console-side-effect assertion; shutdown tests wait for the rendered state and clean up their instances. The complete CLI/SDK rerun passed all 463 tests. The subsequent production builds, VSIX packaging and fresh-installed consumer checks all completed successfully (exit 0). No compiler checks or behavior assertions were disabled.
 
-The final full extension unit run used `TS_NODE_TRANSPILE_ONLY=true` for runtime execution; independent strict extension and CLI source typechecks, strict focused lifecycle tests, and the public SDK declaration checks also passed. This did not change the repository test configuration.
+## Installed-package coverage
 
-## Scope limits
+The consumer typechecks public SDK declarations with `strict: true` and `skipLibCheck: false`, then runs the actual production CLI/SDK against deterministic loopback providers and isolated directories. It exercises:
 
-This validation does not assert live model-provider behavior, hosted Cline account/OAuth acceptance of the fork identity, editor UI installation, JetBrains integration, or a macOS/Windows native-binary matrix. Shared `cline.*` editor settings are intentionally retained. Simultaneous operation with the official extension has not been exercised.
+- CLI version/help and isolated provider configuration.
+- SDK explicit permission, file writing, completion, continuation, cancellation and shutdown.
+- CLI headless completion, correction of a recoverable tool error, and saved-task resume past historical failures.
+- Current terminal-provider failure with exit 1 and SIGINT cancellation with exit 130.
+- SDK and CLI stream stalls before and after first output, without automatic replay; persisted diagnostics, immediate manual SDK recovery, retained history and closed stalled connections.
+- Concurrent CLI MCP updates, preservation of unrelated settings, reserved-name rejection and malformed JSON without overwrite or sensitive-content disclosure.
+- Natural process exit after cleanup. Test watchdogs fail a leaked process rather than treating forced termination as success.
 
-The legacy SDK does not support loading persisted sessions or applying session-scoped MCP servers passed to `newSession`; it advertises `loadSession: false`. The CLI's persistent history and MCP configuration paths remain. The packaged smoke test uses fresh sessions and does not assert those integrations.
+The streaming fixture exposed missing SDK ErrorService initialization and stale resume/failure-finalization behavior that unit doubles had not caught. These defects were fixed and are covered by the installed fixture and lifecycle regressions.
 
-The four pending extension tests cover Ollama successful responses, timeout handling, retry handling, and stream-processing errors. They were skipped because no Ollama server was available, and are not included in the passing total.
+## Investigation outcomes and limits
 
-The new GitHub Actions workflow has been added but has not run on GitHub, because the integration branch has not yet been published.
+- **#7 remains open for broader integration investigation:** the confirmed stale explicit-approval defect is fixed across the protocol and all three product adapters. Regressions reject missing, stale, duplicate and foreign identities with zero tool invocation. Ordinary all-off MCP execution without approval was not reproduced; live upstream-report-specific MCP scenarios remain separate from the confirmed fix.
+- **#8 remains open:** nested Git restoration failures now fail visibly and recovery attempts independent repositories. Permanent Git metadata deletion was not reproduced. Actual killed-process, Windows-locking and multi-host tests remain; concurrent checkpoint staging isolation is not established.
+- **#9 remains open:** failed/transformed rollback saves preserve recovery state; originally empty files can be restored. Ordinary Reject bypass was not reproduced. Actual VS Code UI, formatter/autosave extensions, dirty-buffer initial-save failures, notebooks and shutdown races remain to be tested.
 
-## Publication
+Four inherited Ollama tests require a live server and remain pending: successful responses, timeout handling, retry handling and stream-processing errors. They are excluded from the passing total.
 
-The original release reference branches remain intact. GitHub publication of the integration commit requires the connected GitHub app to have access to `Sonic-Ninja/cline-v3`. At preparation time, writes to that repository returned `403 Resource not accessible by integration`; the connected installations listed organization accounts only.
+Provider adapter regressions use mocks; installed HTTP tests exercise OpenAI-compatible transport. This Linux verification does not establish hosted provider behavior, browser OAuth consent, enterprise proxies, actual extension installation, JetBrains integration or native macOS/Windows behavior. Other provider adapters retain the shared bounded wait but have no new transport-specific cleanup proof. An MCP transport close already detached during reconnect may finish its bounded cleanup after disposal's connection snapshot.
+
+The legacy SDK still advertises `loadSession: false` and does not implement session-scoped MCP configuration passed to `newSession`; the CLI's persisted history and MCP settings are tested separately. Arbitrary external settings editors do not participate in application locks, so a final compare/rename race remains possible. Power-loss durability has not been simulated.
+
+GitHub CI status belongs to the pull request checks. A local pass is not a claim that every inherited upstream workflow or native platform check has passed.
+
+## Approval/E2E follow-up verification
+
+The December 21 follow-up binds approvals to a unique task/ask identity, preserves drafts on rejected responses, updates public API callers, and repairs the cross-platform E2E setup. Prior totals above describe the earlier commit, not this follow-up. Focused checks pass: 84 core correlation tests, 21 extension response-consumer tests, 21 SDK lifecycle tests, 39 CLI adapter tests, and 9 E2E setup tests. The full webview suite passes all 177 tests across 19 files and is now part of the combined CI gate. Final combined and three-platform checks must pass for this commit before merging PR #10 into `integration/legacy-harness`. Production/main and original release-reference branches are outside this merge.
+
+The E2E shared runtime uses CommonJS so both native Node setup and Playwright test imports load it consistently. The setup suite invokes Playwright test collection and requires all six UI tests plus global setup; it catches module-loading failures before browser downloads or UI execution.
+
+The SDK retry follow-up covers the intermediate resume question produced by a recoverable stream failure. The same prompt stays active through automatic recovery and retains permission handling. Cancellation and a later manual-resume question still settle the turn. The final PR check links record verification of the exact merge revision.
+
+The E2E matrix uses standard Ubuntu 24.04, Windows 2025 and Intel macOS 15 runners. The prior ARM64 macOS attempt was automatically cancelled before any runner was assigned; Linux and Windows each passed all nine setup regressions and seven Playwright tests. Final checks rerun on the complete follow-up revision.

@@ -16,7 +16,9 @@ vi.mock("@/context/ClineAuthContext", () => ({
 
 // Mock CreditLimitError component
 vi.mock("@/components/chat/CreditLimitError", () => ({
-	default: ({ message }: { message: string }) => <div data-testid="credit-limit-error">{message}</div>,
+	default: ({ message, askMessage }: { message: string; askMessage?: ClineMessage }) => (
+		<div data-testid="credit-limit-error" data-task-id={askMessage?.taskId} data-ask-id={askMessage?.askId}>{message}</div>
+	),
 }))
 
 // Mock ClineError
@@ -95,6 +97,18 @@ describe("ErrorRow", () => {
 
 			expect(screen.getByTestId("credit-limit-error")).toBeInTheDocument()
 			expect(screen.getByText("You have run out of credits.")).toBeInTheDocument()
+		})
+
+		it("passes the original failed ask through an API-start error row", async () => {
+			const { ClineError } = await import("../../../../src/services/error/ClineError")
+			vi.mocked(ClineError.parse).mockReturnValue({
+				isErrorType: (type: string) => type === "balance",
+				_error: { details: { current_balance: 0, message: "Credits exhausted" } },
+			} as any)
+			const failedAsk: ClineMessage = { type: "ask", ask: "api_req_failed", ts: 20, taskId: "task-a", askId: "failed-ask" }
+			render(<ErrorRow apiRequestFailedMessage="Credits exhausted" askMessage={failedAsk} errorType="error" message={{ type: "say", say: "api_req_started", ts: 10 }} />)
+			expect(screen.getByTestId("credit-limit-error")).toHaveAttribute("data-task-id", "task-a")
+			expect(screen.getByTestId("credit-limit-error")).toHaveAttribute("data-ask-id", "failed-ask")
 		})
 
 		it("renders rate limit error with request ID", async () => {

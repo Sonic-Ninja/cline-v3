@@ -1,0 +1,15 @@
+# Legacy stream timeout and cancellation
+
+The extension, CLI, and bundled SDK share the v3 Task runtime. A provider that stops sending chunks now pauses its request instead of leaving the task streaming indefinitely. The task keeps its history, records the failure on the API request, and offers manual resume. An idle timeout does not automatically retry or resume a task, because tools may already have changed files or run commands.
+
+The default idle deadline is **10 minutes (600,000 milliseconds)**. This allows reasoning models time to produce their first visible output. Every text, reasoning, tool-call, or usage chunk resets the next provider-read deadline; there is no total request-duration limit while progress continues. Retry approval prompts and preparation work outside provider reads do not consume this deadline.
+
+For a provider that legitimately remains silent longer, set `CLINE_STREAM_IDLE_TIMEOUT_MS` in the environment of the extension host, CLI, or SDK process before starting it. For example, `CLINE_STREAM_IDLE_TIMEOUT_MS=1800000` permits 30 minutes between chunks. The value must be an integer from **1,000 through 86,400,000** (one second through 24 hours). Missing, malformed, fractional, or out-of-range values use the 10-minute default. This setting is independent of Ollama's existing request timeout. Restart an already-running host after changing its launch environment.
+
+Cancel signals the provider's existing abort hook and wakes both the stream reader and the Task consumer. The stream coordinator settles without waiting for a transport's stalled `next()` or `return()` promise, so cancellation is bounded by normal promise scheduling rather than a cleanup deadline. Late chunks cannot update the stopped request, late cleanup rejections are observed, and owned idle timers and abort listeners are removed. A provider without a working abort hook can still retain its own transport resources; the shared runtime cannot force arbitrary provider code to release them.
+
+Transport abort signals are wired for OpenAI-compatible/Azure requests, Anthropic (including fast mode), OpenRouter (including generation-usage lookups), and Bedrock. These adapters also cancel their retry backoff, so cancellation cannot start a later retry. OpenAI Native, OpenAI Codex, and Ollama retain their existing abort hooks. Other provider adapters still receive iterator cleanup and the shared bounded wait, but their transport-specific resource release has not been established by this change.
+
+Resume is explicit after an idle failure. Review the preserved transcript and any completed tool actions before continuing. The runtime does not automatically replay those actions, but a later model response can still request a new action through the normal approval policy.
+
+Focused fake-clock regressions live in `apps/vscode/src/core/task/__tests__/StreamChunkCoordinator.test.ts` and `Task.streamLifecycle.test.ts`. Installed CLI/SDK verification also exercises a loopback provider that deliberately stalls.

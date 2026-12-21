@@ -1,6 +1,7 @@
 import { Anthropic } from "@anthropic-ai/sdk"
 import { AssistantMessageContent } from "@core/assistant-message"
 import { ClineAskResponse } from "@shared/WebviewMessage"
+import type { ClineAsk } from "@shared/ExtensionMessage"
 import type { HookExecution } from "./types/HookExecution"
 
 export class TaskState {
@@ -26,6 +27,7 @@ export class TaskState {
 	presentAssistantMessageHasPendingUpdates = false
 
 	// Ask/Response handling
+	pendingAsk?: { id: string; type: ClineAsk; ts?: number; responseReceived: boolean }
 	askResponse?: ClineAskResponse
 	askResponseText?: string
 	askResponseImages?: string[]
@@ -59,6 +61,7 @@ export class TaskState {
 
 	// Retry tracking for auto-retry feature
 	autoRetryAttempts = 0
+	autoResumeDelay?: number
 
 	// Task Initialization
 	isInitialized = false

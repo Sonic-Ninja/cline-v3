@@ -14,8 +14,7 @@ import { Controller } from ".."
 export async function askResponse(controller: Controller, request: AskResponseRequest): Promise<Empty> {
 	try {
 		if (!controller.task) {
-			Logger.warn("askResponse: No active task to receive response")
-			return Empty.create()
+			throw new Error("No active task to receive this response. Open the current task and try again.")
 		}
 
 		// Map the string responseType to the ClineAskResponse enum
@@ -31,12 +30,25 @@ export async function askResponse(controller: Controller, request: AskResponseRe
 				responseType = "messageResponse"
 				break
 			default:
-				Logger.warn(`askResponse: Unknown response type: ${request.responseType}`)
-				return Empty.create()
+				throw new Error("Unknown approval response type.")
 		}
 
 		// Call the task's handler for webview responses
-		await controller.task.handleWebviewAskResponse(responseType, request.text, request.images, request.files)
+		const accepted = await controller.task.handleWebviewAskResponse(
+			responseType,
+			request.text,
+			request.images,
+			request.files,
+			{
+				taskId: request.taskId,
+				askId: request.askId,
+			},
+		)
+		if (!accepted) {
+			throw new Error(
+				"This prompt is no longer awaiting that response, or its approval identity is missing. Review the current prompt and try again.",
+			)
+		}
 
 		return Empty.create()
 	} catch (error) {

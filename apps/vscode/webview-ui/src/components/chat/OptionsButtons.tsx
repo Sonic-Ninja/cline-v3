@@ -1,7 +1,8 @@
-import { AskResponseRequest } from "@shared/proto/cline/task"
+import type { ClineMessage } from "@shared/ExtensionMessage"
+import { useEffect, useRef, useState } from "react"
 import styled from "styled-components"
 import { CODE_BLOCK_BG_COLOR } from "@/components/common/CodeBlock"
-import { TaskServiceClient } from "@/services/grpc-client"
+import { captureAskIdentity, sendAskResponse } from "@/utils/askResponse"
 
 const OptionButton = styled.button<{ isSelected?: boolean; isNotSelectable?: boolean }>`
 	padding: 8px 12px;
@@ -24,16 +25,23 @@ const OptionButton = styled.button<{ isSelected?: boolean; isNotSelectable?: boo
 `
 
 export const OptionsButtons = ({
+	askMessage,
 	options,
 	selected,
 	isActive,
 	inputValue,
 }: {
+	askMessage?: ClineMessage
 	options?: string[]
 	selected?: string
 	isActive?: boolean
 	inputValue?: string
 }) => {
+	const identity = captureAskIdentity(askMessage)
+	const [error, setError] = useState<string>()
+	const [sending, setSending] = useState(false)
+	const pending = useRef(false)
+	useEffect(() => setError(undefined), [identity?.taskId, identity?.askId])
 	if (!options?.length) {
 		return null
 	}
@@ -53,29 +61,39 @@ export const OptionsButtons = ({
 			{options.map((option, index) => (
 				<OptionButton
 					className="options-button"
+					disabled={hasSelected || !isActive || !identity || sending}
 					id={`options-button-${index}`}
-					isNotSelectable={hasSelected || !isActive}
+					isNotSelectable={hasSelected || !isActive || !identity || sending}
 					isSelected={option === selected}
 					key={index}
 					onClick={async () => {
-						if (hasSelected || !isActive) {
+						if (hasSelected || !isActive || !identity || pending.current) {
 							return
 						}
+						pending.current = true
+						setSending(true)
 						try {
-							await TaskServiceClient.askResponse(
-								AskResponseRequest.create({
-									responseType: "messageResponse",
-									text: option + (inputValue ? `: ${inputValue?.trim()}` : ""),
-									images: [],
-								}),
-							)
+							await sendAskResponse(identity, {
+								responseType: "messageResponse",
+								text: option + (inputValue ? `: ${inputValue.trim()}` : ""),
+								images: [],
+							})
+							setError(undefined)
 						} catch (error) {
-							console.error("Error sending option response:", error)
+							setError((error as Error).message)
+						} finally {
+							pending.current = false
+							setSending(false)
 						}
 					}}>
 					<span className="ph-no-capture">{option}</span>
 				</OptionButton>
 			))}
+			{error && (
+				<p className="text-error" role="alert">
+					{error}
+				</p>
+			)}
 		</div>
 	)
 }

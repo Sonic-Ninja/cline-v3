@@ -5,6 +5,7 @@ interface RetryOptions {
 	baseDelay?: number
 	maxDelay?: number
 	retryAllErrors?: boolean
+	getAbortSignal?: (handler: any, args: unknown[]) => AbortSignal | undefined
 }
 
 const DEFAULT_OPTIONS: Required<RetryOptions> = {
@@ -12,6 +13,7 @@ const DEFAULT_OPTIONS: Required<RetryOptions> = {
 	baseDelay: 1_000,
 	maxDelay: 10_000,
 	retryAllErrors: false,
+	getAbortSignal: () => undefined,
 }
 
 export class RetriableError extends Error {
@@ -27,17 +29,22 @@ export class RetriableError extends Error {
 }
 
 export function withRetry(options: RetryOptions = {}) {
-	const { maxRetries, baseDelay, maxDelay, retryAllErrors } = { ...DEFAULT_OPTIONS, ...options }
+	const { maxRetries, baseDelay, maxDelay, retryAllErrors, getAbortSignal } = { ...DEFAULT_OPTIONS, ...options }
 
 	return (_target: any, _propertyKey: string, descriptor: PropertyDescriptor) => {
 		const originalMethod = descriptor.value
 
 		descriptor.value = async function* (...args: any[]) {
+			// Capture once so an older request's cleanup/retry cannot follow a new
+			// request's controller. Providers opt in when their transport supports it.
+			const signal = getAbortSignal(this, args)
 			for (let attempt = 0; attempt < maxRetries; attempt++) {
+				signal?.throwIfAborted()
 				try {
 					yield* originalMethod.apply(this, args)
 					return
 				} catch (error: any) {
+					signal?.throwIfAborted()
 					const isRateLimit = error?.status === 429 || error instanceof RetriableError
 					const isLastAttempt = attempt === maxRetries - 1
 
@@ -78,11 +85,29 @@ export function withRetry(options: RetryOptions = {}) {
 						}
 					}
 
-					await new Promise((resolve) => setTimeout(resolve, delay))
+					await waitForRetry(delay, signal)
 				}
 			}
 		}
 
 		return descriptor
 	}
+}
+
+function waitForRetry(delay: number, signal?: AbortSignal): Promise<void> {
+	return new Promise((resolve, reject) => {
+		const onAbort = () => {
+			clearTimeout(timer)
+			signal?.removeEventListener("abort", onAbort)
+			reject(signal?.reason ?? new Error("API retry cancelled"))
+		}
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", onAbort)
+			resolve()
+		}, delay)
+		signal?.addEventListener("abort", onAbort, { once: true })
+		if (signal?.aborted) {
+			onAbort()
+		}
+	})
 }
