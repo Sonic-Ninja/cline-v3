@@ -532,6 +532,11 @@ export class ClineAgent implements acp.Agent {
 			unsubscribeTask = undefined
 			subscribedTask = task
 			if (!task) return
+			// The core clears the retry delay after publishing its resume question.
+			// Capture the scheduled retry while attaching to the replacement Task,
+			// then bind it to that question's identity before any asynchronous work.
+			const hasScheduledAutomaticResume = task.taskState?.autoResumeDelay !== undefined
+			let automaticResumeAskId: string | undefined
 			// A detached task may still be awaiting a client permission response.
 			// Its queue must not hold the replacement task's recovery ask hostage.
 			let messageQueue = Promise.resolve()
@@ -546,13 +551,22 @@ export class ClineAgent implements acp.Agent {
 					...change,
 					message: change.message ? { ...change.message } : undefined,
 				}
+				const isResumeQuestion =
+					snapshot.message?.ask === "resume_task" || snapshot.message?.ask === "resume_completed_task"
+				if (
+					hasScheduledAutomaticResume &&
+					isResumeQuestion &&
+					!snapshot.message?.partial &&
+					snapshot.message?.askId
+				) {
+					automaticResumeAskId ??= snapshot.message.askId
+					// An automatic retry continues this turn. Keep its listener and
+					// permission callbacks alive; later manual resume identities settle normally.
+					if (snapshot.message.askId === automaticResumeAskId) return
+				}
 				// This prompt supplies the loaded session's initial response itself. Its
 				// resume question must not finish the turn before that response is sent.
-				if (
-					waitingForLoadedResume &&
-					(snapshot.message?.ask === "resume_task" || snapshot.message?.ask === "resume_completed_task")
-				)
-					return
+				if (waitingForLoadedResume && isResumeQuestion) return
 				messageQueue = messageQueue
 					.then(async () => {
 						if (promptResolved.value || !isCurrentTask()) return
@@ -579,8 +593,8 @@ export class ClineAgent implements acp.Agent {
 			}
 		}
 		// The legacy core replaces the Task after a failed stream. Subscribe before
-		// initialization so the replacement's resume ask settles this prompt, while
-		// historical messages loaded with a `set` event are not replayed as new work.
+		// initialization so automatic retries retain permission handling and manual
+		// recovery asks settle this prompt. Historical `set` events are not replayed.
 		cleanupFunctions.push(controller.onTaskChanged(() => subscribeToTask(true)))
 
 		try {

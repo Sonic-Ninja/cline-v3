@@ -399,6 +399,191 @@ describe("ClineAgent turn lifecycle", () => {
 		expect(replacement.handleWebviewAskResponse).toHaveBeenCalledOnce()
 	})
 
+	it("keeps the prompt active across a scheduled automatic retry and handles subsequent permission", async () => {
+		const permissionHandler = vi.fn(async () => ({
+			outcome: { outcome: "selected" as const, optionId: "allow_once" },
+		}))
+		agent.setPermissionHandler(permissionHandler)
+		const settled = vi.fn()
+		const pending = agent
+			.prompt({ sessionId, prompt: promptContent })
+			.then((result) => {
+				settled()
+				return result
+			})
+		await vi.waitFor(() =>
+			expect(
+				task.messageStateHandler.listenerCount("clineMessagesChanged"),
+			).toBe(1),
+		)
+		const replacement = {
+			...createTask(),
+			taskState: {
+				autoResumeDelay: 2000 as number | undefined,
+				autoRetryAttempts: 1,
+			},
+		}
+		controller.replaceTask(replacement)
+		replacement.messageStateHandler.add({
+			ts: 2,
+			type: "ask",
+			ask: "resume_task",
+		})
+		// The core clears this after publishing the ask, before its timer resumes work.
+		replacement.taskState.autoResumeDelay = undefined
+		await new Promise<void>((resolve) => setImmediate(resolve))
+		expect(settled).not.toHaveBeenCalled()
+		expect(
+			replacement.messageStateHandler.listenerCount("clineMessagesChanged"),
+		).toBe(1)
+
+		// Simulate the next model request after the core's correlated retry timer fires.
+		replacement.messageStateHandler.add({
+			ts: 3,
+			type: "ask",
+			ask: "command",
+			text: "retried command",
+		})
+		await vi.waitFor(() => expect(permissionHandler).toHaveBeenCalledOnce())
+		expect(
+			replacement.handleWebviewAskResponse,
+		).toHaveBeenCalledExactlyOnceWith(
+			"yesButtonClicked",
+			undefined,
+			undefined,
+			undefined,
+			{ taskId: "test-task", askId: "ask-3" },
+		)
+		replacement.messageStateHandler.add({
+			ts: 4,
+			type: "ask",
+			ask: "completion_result",
+			text: "Recovered",
+		})
+		await expect(pending).resolves.toEqual({ stopReason: "end_turn" })
+		expect(settled).toHaveBeenCalledOnce()
+		expect(
+			replacement.messageStateHandler.listenerCount("clineMessagesChanged"),
+		).toBe(0)
+	})
+
+	it("ignores only the automatic retry resume identity and settles on a later manual resume in the same task", async () => {
+		const settled = vi.fn()
+		const pending = agent
+			.prompt({ sessionId, prompt: promptContent })
+			.then((result) => {
+				settled()
+				return result
+			})
+		await vi.waitFor(() =>
+			expect(
+				task.messageStateHandler.listenerCount("clineMessagesChanged"),
+			).toBe(1),
+		)
+		const replacement = {
+			...createTask(),
+			taskState: {
+				autoResumeDelay: 2000 as number | undefined,
+				autoRetryAttempts: 1,
+			},
+		}
+		controller.replaceTask(replacement)
+		replacement.messageStateHandler.add({
+			ts: 2,
+			type: "ask",
+			ask: "resume_task",
+			askId: "automatic-resume",
+		})
+		replacement.taskState.autoResumeDelay = undefined
+		// Repeated delivery of the same question must not terminate the active retry.
+		replacement.messageStateHandler.add({
+			ts: 2,
+			type: "ask",
+			ask: "resume_task",
+			askId: "automatic-resume",
+		})
+		await new Promise<void>((resolve) => setImmediate(resolve))
+		expect(settled).not.toHaveBeenCalled()
+		replacement.messageStateHandler.add({
+			ts: 3,
+			type: "ask",
+			ask: "resume_task",
+			askId: "manual-resume",
+		})
+		await expect(pending).resolves.toEqual({ stopReason: "end_turn" })
+		expect(settled).toHaveBeenCalledOnce()
+		expect(replacement.handleWebviewAskResponse).not.toHaveBeenCalled()
+		expect(
+			replacement.messageStateHandler.listenerCount("clineMessagesChanged"),
+		).toBe(0)
+	})
+
+	it("cancels during automatic retry without handling a late permission from the detached task", async () => {
+		const permissionHandler = vi.fn()
+		agent.setPermissionHandler(permissionHandler)
+		const pending = agent.prompt({ sessionId, prompt: promptContent })
+		await vi.waitFor(() =>
+			expect(
+				task.messageStateHandler.listenerCount("clineMessagesChanged"),
+			).toBe(1),
+		)
+		const replacement = {
+			...createTask(),
+			taskState: {
+				autoResumeDelay: 2000 as number | undefined,
+				autoRetryAttempts: 1,
+			},
+		}
+		controller.replaceTask(replacement)
+		replacement.messageStateHandler.add({
+			ts: 2,
+			type: "ask",
+			ask: "resume_task",
+		})
+		replacement.taskState.autoResumeDelay = undefined
+		await new Promise<void>((resolve) => setImmediate(resolve))
+		await agent.cancel({ sessionId })
+		await expect(pending).resolves.toEqual({ stopReason: "cancelled" })
+		expect(controller.cancelTask).toHaveBeenCalledOnce()
+		expect(
+			replacement.messageStateHandler.listenerCount("clineMessagesChanged"),
+		).toBe(0)
+		replacement.messageStateHandler.add({
+			ts: 3,
+			type: "ask",
+			ask: "command",
+			text: "late command",
+		})
+		await new Promise<void>((resolve) => setImmediate(resolve))
+		expect(permissionHandler).not.toHaveBeenCalled()
+		expect(replacement.handleWebviewAskResponse).not.toHaveBeenCalled()
+	})
+
+	it("settles for manual resume when automatic retries are exhausted", async () => {
+		const pending = agent.prompt({ sessionId, prompt: promptContent })
+		await vi.waitFor(() =>
+			expect(
+				task.messageStateHandler.listenerCount("clineMessagesChanged"),
+			).toBe(1),
+		)
+		const replacement = {
+			...createTask(),
+			taskState: { autoResumeDelay: undefined, autoRetryAttempts: 3 },
+		}
+		controller.replaceTask(replacement)
+		replacement.messageStateHandler.add({
+			ts: 2,
+			type: "ask",
+			ask: "resume_task",
+			text: "Retry manually",
+		})
+		await expect(pending).resolves.toEqual({ stopReason: "end_turn" })
+		expect(replacement.handleWebviewAskResponse).not.toHaveBeenCalled()
+		expect(
+			replacement.messageStateHandler.listenerCount("clineMessagesChanged"),
+		).toBe(0)
+	})
+
 	it("does not settle from an old final ask when a client update replaces the task", async () => {
 		const replacement = createTask()
 		agent.emitterForSession(sessionId).on("agent_message_chunk", () => {

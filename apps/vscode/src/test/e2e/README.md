@@ -34,8 +34,14 @@ The E2E test suite consists of several key components:
 
 The setup and launcher share a pinned VS Code version in `utils/runtime.cjs` (currently **1.151.1**).
 `@vscode/test-electron@3.1.0` resolves modern macOS app executables and Windows archive layouts on Node 22.
-CI uses Ubuntu 24.04, Windows 2025, and macOS 15 with the browser versions in the lockfile.
+CI uses Ubuntu 24.04, Windows 2025, and macOS 15 Intel (`macos-15-intel`) with the browser versions in the lockfile.
 Update these pins deliberately together instead of relying on moving `stable` or `*-latest` downloads.
+
+The standard Intel runner was selected after [the ARM64 macOS job](https://github.com/Sonic-Ninja/cline-v3/actions/runs/50851831671/job/156950821499)
+was cancelled after 15 minutes with no assigned runner or executed steps. GitHub reported a hosted-runner acquisition failure
+and included an ARM64 capacity notice. This preserves all six macOS UI tests and global setup, but covers x64 rather than Apple Silicon.
+[Reported macOS host-capacity issues](https://github.com/actions/runner-images/issues/15291#issuecomment-7035028373) can also affect Intel;
+the switch does not guarantee immediate runner availability.
 
 Setup reports each stage separately. VS Code has a 120-second network-idle limit and a five-minute total download/extraction limit;
 Playwright installation has a three-minute limit. These limits apply to installation only; UI assertion timeouts remain unchanged.

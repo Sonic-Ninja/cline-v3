@@ -64,8 +64,10 @@ jobs:
             matrix: ${{ steps.set-matrix.outputs.matrix }}
         steps:
             - id: set-matrix
+              # Keep macOS 15 UI coverage on a standard Intel runner after an ARM64 job
+              # was cancelled without acquiring a host. See the E2E README for evidence.
               run: |
-                  echo 'matrix=[{"runner":"ubuntu","image":"ubuntu-24.04"},{"runner":"windows","image":"windows-2025"},{"runner":"macos","image":"macos-15"}]' >> $GITHUB_OUTPUT
+                  echo 'matrix=[{"runner":"ubuntu","image":"ubuntu-24.04"},{"runner":"windows","image":"windows-2025"},{"runner":"macos","image":"macos-15-intel"}]' >> $GITHUB_OUTPUT
 
     e2e:
         needs: [detect-changes, matrix_prep]
