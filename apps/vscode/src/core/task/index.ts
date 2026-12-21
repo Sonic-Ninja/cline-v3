@@ -143,7 +143,7 @@ type TaskParams = {
 	mcpHub: McpHub
 	updateTaskHistory: (historyItem: HistoryItem) => Promise<HistoryItem[]>
 	postStateToWebview: () => Promise<void>
-	reinitExistingTaskFromId: (taskId: string) => Promise<void>
+	reinitExistingTaskFromId: (taskId: string, retry?: { delay: number; attempts: number }) => Promise<void>
 	cancelTask: () => Promise<void>
 	shellIntegrationTimeout: number
 	terminalReuseEnabled: boolean
@@ -255,7 +255,7 @@ export class Task {
 	// Callbacks
 	private updateTaskHistory: (historyItem: HistoryItem) => Promise<HistoryItem[]>
 	private postStateToWebview: () => Promise<void>
-	private reinitExistingTaskFromId: (taskId: string) => Promise<void>
+	private reinitExistingTaskFromId: (taskId: string, retry?: { delay: number; attempts: number }) => Promise<void>
 	private cancelTask: () => Promise<void>
 
 	// Cache service
@@ -549,8 +549,9 @@ export class Task {
 					files: result.files,
 				}
 			},
-			resolvePendingAsk: (response) => {
-				void this.handleWebviewAskResponse(response as ClineAskResponse)
+			getPendingAskIdentity: () => this.getPendingAskIdentity("command_output"),
+			resolvePendingAsk: (response, identity) => {
+				void this.handleWebviewAskResponse(response as ClineAskResponse, undefined, undefined, undefined, identity)
 			},
 			updateBackgroundCommandState: (isRunning: boolean) =>
 				this.controller.updateBackgroundCommandState(isRunning, this.taskId),
@@ -675,160 +676,246 @@ export class Task {
 		images?: string[]
 		files?: string[]
 		askTs?: number
+		askId?: string
 	}> {
 		// Allow resume asks even when aborted to enable resume button after cancellation
 		if (this.taskState.abandoned || (this.taskState.abort && type !== "resume_task" && type !== "resume_completed_task")) {
 			throw new Error("Cline instance aborted")
 		}
-		let askTs: number
-		if (partial !== undefined) {
-			const clineMessages = this.messageStateHandler.getClineMessages()
-			const lastMessage = clineMessages.at(-1)
-			const lastMessageIndex = clineMessages.length - 1
+		// A new complete ask owns a single-use token, independent of timestamps and
+		// task history IDs (which can be reused when resuming a task).
+		const pendingAsk: TaskState["pendingAsk"] = partial ? undefined : { id: ulid(), type, responseReceived: false }
+		this.taskState.pendingAsk = pendingAsk
+		this.taskState.askResponse = undefined
+		this.taskState.askResponseText = undefined
+		this.taskState.askResponseImages = undefined
+		this.taskState.askResponseFiles = undefined
+		try {
+			let askTs: number
+			if (partial !== undefined) {
+				const clineMessages = this.messageStateHandler.getClineMessages()
+				const lastMessage = clineMessages.at(-1)
+				const lastMessageIndex = clineMessages.length - 1
 
-			const isUpdatingPreviousPartial =
-				lastMessage && lastMessage.partial && lastMessage.type === "ask" && lastMessage.ask === type
-			if (partial) {
-				if (isUpdatingPreviousPartial) {
-					// existing partial message, so update it
-					await this.messageStateHandler.updateClineMessage(lastMessageIndex, {
+				const isUpdatingPreviousPartial =
+					lastMessage && lastMessage.partial && lastMessage.type === "ask" && lastMessage.ask === type
+				if (partial) {
+					if (isUpdatingPreviousPartial) {
+						// existing partial message, so update it
+						await this.messageStateHandler.updateClineMessage(lastMessageIndex, {
+							text,
+							partial,
+						})
+						// todo be more efficient about saving and posting only new data or one whole message at a time so ignore partial for saves, and only post parts of partial message instead of whole array in new listener
+						// await this.saveClineMessagesAndUpdateHistory()
+						// await this.postStateToWebview()
+						const protoMessage = convertClineMessageToProto(lastMessage)
+						await sendPartialMessageEvent(protoMessage)
+						throw new Error("Current ask promise was ignored 1")
+					}
+					// this is a new partial message, so add it with partial state
+					// this.askResponse = undefined
+					// this.askResponseText = undefined
+					// this.askResponseImages = undefined
+					askTs = Date.now()
+					this.taskState.lastMessageTs = askTs
+					if (pendingAsk) pendingAsk.ts = askTs
+					await this.messageStateHandler.addToClineMessages({
+						ts: askTs,
+						taskId: this.taskId,
+						askId: pendingAsk?.id,
+						type: "ask",
+						ask: type,
 						text,
 						partial,
 					})
-					// todo be more efficient about saving and posting only new data or one whole message at a time so ignore partial for saves, and only post parts of partial message instead of whole array in new listener
-					// await this.saveClineMessagesAndUpdateHistory()
-					// await this.postStateToWebview()
-					const protoMessage = convertClineMessageToProto(lastMessage)
-					await sendPartialMessageEvent(protoMessage)
-					throw new Error("Current ask promise was ignored 1")
+					await this.postStateToWebview()
+					throw new Error("Current ask promise was ignored 2")
 				}
-				// this is a new partial message, so add it with partial state
-				// this.askResponse = undefined
-				// this.askResponseText = undefined
-				// this.askResponseImages = undefined
-				askTs = Date.now()
-				this.taskState.lastMessageTs = askTs
-				await this.messageStateHandler.addToClineMessages({
-					ts: askTs,
-					type: "ask",
-					ask: type,
-					text,
-					partial,
-				})
-				await this.postStateToWebview()
-				throw new Error("Current ask promise was ignored 2")
-			}
-			// partial=false means its a complete version of a previously partial message
-			if (isUpdatingPreviousPartial) {
-				// this is the complete version of a previously partial message, so replace the partial with the complete version
-				this.taskState.askResponse = undefined
-				this.taskState.askResponseText = undefined
-				this.taskState.askResponseImages = undefined
-				this.taskState.askResponseFiles = undefined
+				// partial=false means its a complete version of a previously partial message
+				if (isUpdatingPreviousPartial) {
+					// this is the complete version of a previously partial message, so replace the partial with the complete version
+					this.taskState.askResponse = undefined
+					this.taskState.askResponseText = undefined
+					this.taskState.askResponseImages = undefined
+					this.taskState.askResponseFiles = undefined
 
-				/*
+					/*
 					Bug for the history books:
 					In the webview we use the ts as the chatrow key for the virtuoso list. Since we would update this ts right at the end of streaming, it would cause the view to flicker. The key prop has to be stable otherwise react has trouble reconciling items between renders, causing unmounting and remounting of components (flickering).
 					The lesson here is if you see flickering when rendering lists, it's likely because the key prop is not stable.
 					So in this case we must make sure that the message ts is never altered after first setting it.
 					*/
-				askTs = lastMessage.ts
-				this.taskState.lastMessageTs = askTs
-				// lastMessage.ts = askTs
-				await this.messageStateHandler.updateClineMessage(lastMessageIndex, {
-					text,
-					partial: false,
-				})
-				// await this.postStateToWebview()
-				const protoMessage = convertClineMessageToProto(lastMessage)
-				await sendPartialMessageEvent(protoMessage)
+					askTs = lastMessage.ts
+					this.taskState.lastMessageTs = askTs
+					if (pendingAsk) pendingAsk.ts = askTs
+					// lastMessage.ts = askTs
+					await this.messageStateHandler.updateClineMessage(lastMessageIndex, {
+						text,
+						taskId: this.taskId,
+						askId: pendingAsk?.id,
+						partial: false,
+					})
+					// await this.postStateToWebview()
+					const protoMessage = convertClineMessageToProto(lastMessage)
+					await sendPartialMessageEvent(protoMessage)
+				} else {
+					// this is a new partial=false message, so add it like normal
+					this.taskState.askResponse = undefined
+					this.taskState.askResponseText = undefined
+					this.taskState.askResponseImages = undefined
+					this.taskState.askResponseFiles = undefined
+					askTs = Date.now()
+					this.taskState.lastMessageTs = askTs
+					if (pendingAsk) pendingAsk.ts = askTs
+					await this.messageStateHandler.addToClineMessages({
+						ts: askTs,
+						taskId: this.taskId,
+						askId: pendingAsk?.id,
+						type: "ask",
+						ask: type,
+						text,
+					})
+					await this.postStateToWebview()
+				}
 			} else {
-				// this is a new partial=false message, so add it like normal
+				// this is a new non-partial message, so add it like normal
+				// const lastMessage = this.clineMessages.at(-1)
 				this.taskState.askResponse = undefined
 				this.taskState.askResponseText = undefined
 				this.taskState.askResponseImages = undefined
 				this.taskState.askResponseFiles = undefined
 				askTs = Date.now()
 				this.taskState.lastMessageTs = askTs
+				if (pendingAsk) pendingAsk.ts = askTs
 				await this.messageStateHandler.addToClineMessages({
 					ts: askTs,
+					taskId: this.taskId,
+					askId: pendingAsk?.id,
 					type: "ask",
 					ask: type,
 					text,
 				})
 				await this.postStateToWebview()
 			}
-		} else {
-			// this is a new non-partial message, so add it like normal
-			// const lastMessage = this.clineMessages.at(-1)
+
+			if (type !== "command_output") {
+				// command_output is a special ask used by the webview command stream UI.
+				// It powers "Proceed While Running" and incremental output updates, so it is
+				// not a strict approval boundary that should force external "user_attention"
+				// handling. In auto-approve flows, command_output asks can still be emitted,
+				// so we intentionally skip Notification hook emission for this ask type.
+				await NotificationHook.emitUserAttentionNotification(
+					{
+						messageStateHandler: this.messageStateHandler,
+						taskId: this.taskId,
+						hooksEnabled: getHooksEnabledSafe(this.stateManager.getGlobalSettingsKey("hooksEnabled")),
+						model: getHookModelContext(this.api, this.stateManager),
+					},
+					{
+						source: type,
+						message: text || "",
+					},
+				)
+			}
+
+			// Automatic retry is bound to this newly created resume prompt. Never
+			// target whichever task/prompt happens to exist when the timer expires.
+			if (
+				(type === "resume_task" || type === "resume_completed_task") &&
+				this.taskState.autoResumeDelay !== undefined &&
+				pendingAsk
+			) {
+				const delay = this.taskState.autoResumeDelay
+				this.taskState.autoResumeDelay = undefined
+				const identity = { taskId: this.taskId, askId: pendingAsk.id }
+				void setTimeoutPromise(delay).then(() => this.handleWebviewAskResponse("yesButtonClicked", "", [], [], identity))
+			}
+
+			const shouldWakeOnAbort = type !== "resume_task" && type !== "resume_completed_task"
+			await pWaitFor(
+				() =>
+					this.taskState.askResponse !== undefined ||
+					this.taskState.pendingAsk !== pendingAsk ||
+					this.taskState.lastMessageTs !== askTs ||
+					this.taskState.abandoned ||
+					(shouldWakeOnAbort && this.taskState.abort),
+				{ interval: 100 },
+			)
+			if (this.taskState.abandoned || (shouldWakeOnAbort && this.taskState.abort)) {
+				throw new Error("Cline instance aborted")
+			}
+			if (this.taskState.pendingAsk !== pendingAsk || this.taskState.lastMessageTs !== askTs) {
+				throw new Error("Current ask promise was ignored") // could happen if we send multiple asks in a row i.e. with command_output. It's important that when we know an ask could fail, it is handled gracefully
+			}
+			const result = {
+				response: this.taskState.askResponse!,
+				askTs,
+				askId: pendingAsk?.id,
+				text: this.taskState.askResponseText,
+				images: this.taskState.askResponseImages,
+				files: this.taskState.askResponseFiles,
+			}
 			this.taskState.askResponse = undefined
 			this.taskState.askResponseText = undefined
 			this.taskState.askResponseImages = undefined
 			this.taskState.askResponseFiles = undefined
-			askTs = Date.now()
-			this.taskState.lastMessageTs = askTs
-			await this.messageStateHandler.addToClineMessages({
-				ts: askTs,
-				type: "ask",
-				ask: type,
-				text,
-			})
-			await this.postStateToWebview()
+			return result
+		} finally {
+			// Never clear another ask's state when this one was superseded.
+			if (pendingAsk && this.taskState.pendingAsk === pendingAsk) {
+				this.taskState.pendingAsk = undefined
+				this.taskState.askResponse = undefined
+				this.taskState.askResponseText = undefined
+				this.taskState.askResponseImages = undefined
+				this.taskState.askResponseFiles = undefined
+			}
 		}
-
-		if (type !== "command_output") {
-			// command_output is a special ask used by the webview command stream UI.
-			// It powers "Proceed While Running" and incremental output updates, so it is
-			// not a strict approval boundary that should force external "user_attention"
-			// handling. In auto-approve flows, command_output asks can still be emitted,
-			// so we intentionally skip Notification hook emission for this ask type.
-			await NotificationHook.emitUserAttentionNotification(
-				{
-					messageStateHandler: this.messageStateHandler,
-					taskId: this.taskId,
-					hooksEnabled: getHooksEnabledSafe(this.stateManager.getGlobalSettingsKey("hooksEnabled")),
-					model: getHookModelContext(this.api, this.stateManager),
-				},
-				{
-					source: type,
-					message: text || "",
-				},
-			)
-		}
-
-		const shouldWakeOnAbort = type !== "resume_task" && type !== "resume_completed_task"
-		await pWaitFor(
-			() =>
-				this.taskState.askResponse !== undefined ||
-				this.taskState.lastMessageTs !== askTs ||
-				this.taskState.abandoned ||
-				(shouldWakeOnAbort && this.taskState.abort),
-			{ interval: 100 },
-		)
-		if (this.taskState.abandoned || (shouldWakeOnAbort && this.taskState.abort)) {
-			throw new Error("Cline instance aborted")
-		}
-		if (this.taskState.lastMessageTs !== askTs) {
-			throw new Error("Current ask promise was ignored") // could happen if we send multiple asks in a row i.e. with command_output. It's important that when we know an ask could fail, it is handled gracefully
-		}
-		const result = {
-			response: this.taskState.askResponse!,
-			text: this.taskState.askResponseText,
-			images: this.taskState.askResponseImages,
-			files: this.taskState.askResponseFiles,
-		}
-		this.taskState.askResponse = undefined
-		this.taskState.askResponseText = undefined
-		this.taskState.askResponseImages = undefined
-		this.taskState.askResponseFiles = undefined
-		return result
 	}
 
-	async handleWebviewAskResponse(askResponse: ClineAskResponse, text?: string, images?: string[], files?: string[]) {
+	getPendingAskIdentity(type?: ClineAsk): { taskId: string; askId: string } | undefined {
+		const pending = this.taskState.pendingAsk
+		if (
+			!pending ||
+			pending.responseReceived ||
+			pending.ts !== this.taskState.lastMessageTs ||
+			(type && pending.type !== type) ||
+			this.taskState.abandoned
+		)
+			return undefined
+		if (this.taskState.abort && pending.type !== "resume_task" && pending.type !== "resume_completed_task") return undefined
+		return { taskId: this.taskId, askId: pending.id }
+	}
+
+	async handleWebviewAskResponse(
+		askResponse: ClineAskResponse,
+		text?: string,
+		images?: string[],
+		files?: string[],
+		identity?: { taskId: string; askId: string },
+	): Promise<boolean> {
+		const pending = this.taskState.pendingAsk
+		if (
+			!identity?.taskId ||
+			!identity.askId ||
+			identity.taskId !== this.taskId ||
+			!pending ||
+			identity.askId !== pending.id ||
+			pending.responseReceived ||
+			this.taskState.abandoned ||
+			pending.ts !== this.taskState.lastMessageTs ||
+			(this.taskState.abort && pending.type !== "resume_task" && pending.type !== "resume_completed_task")
+		) {
+			return false
+		}
+		// Consume synchronously before any await: a duplicate or later approval
+		// cannot overwrite an earlier explicit rejection or feedback response.
+		pending.responseReceived = true
 		this.taskState.askResponse = askResponse
 		this.taskState.askResponseText = text
 		this.taskState.askResponseImages = images
 		this.taskState.askResponseFiles = files
+		return true
 	}
 
 	async say(
@@ -1560,6 +1647,7 @@ export class Task {
 			// This must happen before canceling hooks so that hook catch blocks
 			// can properly detect the abort state
 			this.taskState.abort = true
+			this.taskState.pendingAsk = undefined
 			// Wake both the Task pump and its provider read before waiting for hooks or
 			// iterator cleanup. Some providers never settle next() or return().
 			this.activeStreamAbortController?.abort()
@@ -3072,6 +3160,7 @@ export class Task {
 					const errorMessage = clineError.serialize()
 					const isStreamingSpendLimitError = clineError.isErrorType(ClineErrorType.SpendLimit)
 					const canAutomaticallyRetry = !isStreamingSpendLimitError && !(error instanceof StreamIdleTimeoutError)
+					let retryOptions: { delay: number; attempts: number } | undefined
 					// A stalled stream may already have executed tools. Preserve history
 					// and require an explicit resume instead of replaying side effects.
 					if (canAutomaticallyRetry && this.taskState.autoRetryAttempts < 3) {
@@ -3091,15 +3180,7 @@ export class Task {
 							}),
 						)
 
-						// Wait with exponential backoff before auto-resuming
-						setTimeoutPromise(delay).then(async () => {
-							// Programmatically click the resume button on the new task instance
-							if (this.controller.task) {
-								// Pass retry state to the new task instance
-								this.controller.task.taskState.autoRetryAttempts = this.taskState.autoRetryAttempts
-								await this.controller.task.handleWebviewAskResponse("yesButtonClicked", "", [])
-							}
-						})
+						retryOptions = { delay, attempts: this.taskState.autoRetryAttempts }
 					} else if (canAutomaticallyRetry && this.taskState.autoRetryAttempts >= 3) {
 						// Show error_retry with failed flag to indicate all retries exhausted
 						await this.say(
@@ -3120,7 +3201,7 @@ export class Task {
 					)
 
 					await abortStream("streaming_failed", errorMessage)
-					await this.reinitExistingTaskFromId(this.taskId)
+					await this.reinitExistingTaskFromId(this.taskId, retryOptions)
 				}
 			} finally {
 				if (this.activeStreamCoordinator === streamCoordinator) {

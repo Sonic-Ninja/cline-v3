@@ -13,25 +13,54 @@ export function createClineAPI(sidebarController: Controller): ClineAPI {
 			await sidebarController.initTask(task, images)
 		},
 
-		sendMessage: async (message?: string, images?: string[]) => {
-			if (sidebarController.task) {
-				await sidebarController.task.handleWebviewAskResponse("messageResponse", message || "", images || [])
+		getPendingAskIdentity: () => sidebarController.task?.getPendingAskIdentity(),
+
+		sendMessage: async (message, images, identity) => {
+			const task = sidebarController.task
+			if (task) {
+				if (!identity?.taskId || !identity.askId) {
+					throw new Error("A captured task and ask identity is required to respond")
+				}
+				const accepted = await task.handleWebviewAskResponse(
+					"messageResponse",
+					message || "",
+					images || [],
+					undefined,
+					identity,
+				)
+				if (!accepted) {
+					throw new Error("The question is no longer pending; review the current prompt before responding")
+				}
 			} else {
 				Logger.error("No active task to send message to")
 			}
 		},
 
-		pressPrimaryButton: async () => {
-			if (sidebarController.task) {
-				await sidebarController.task.handleWebviewAskResponse("yesButtonClicked", "", [])
+		pressPrimaryButton: async (identity) => {
+			const task = sidebarController.task
+			if (task) {
+				if (!identity?.taskId || !identity.askId) {
+					throw new Error("A captured task and ask identity is required to respond")
+				}
+				const accepted = await task.handleWebviewAskResponse("yesButtonClicked", "", [], undefined, identity)
+				if (!accepted) {
+					throw new Error("The question is no longer pending; review the current prompt before responding")
+				}
 			} else {
 				Logger.error("No active task to press button for")
 			}
 		},
 
-		pressSecondaryButton: async () => {
-			if (sidebarController.task) {
-				await sidebarController.task.handleWebviewAskResponse("noButtonClicked", "", [])
+		pressSecondaryButton: async (identity) => {
+			const task = sidebarController.task
+			if (task) {
+				if (!identity?.taskId || !identity.askId) {
+					throw new Error("A captured task and ask identity is required to respond")
+				}
+				const accepted = await task.handleWebviewAskResponse("noButtonClicked", "", [], undefined, identity)
+				if (!accepted) {
+					throw new Error("The question is no longer pending; review the current prompt before responding")
+				}
 			} else {
 				Logger.error("No active task to press button for")
 			}

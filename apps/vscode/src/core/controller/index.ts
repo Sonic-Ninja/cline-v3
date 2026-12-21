@@ -252,6 +252,7 @@ export class Controller {
 		files?: string[],
 		historyItem?: HistoryItem,
 		taskSettings?: Partial<Settings>,
+		retry?: { delay: number; attempts: number },
 	) {
 		// Fire-and-forget: We intentionally don't await fetchRemoteConfig here.
 		// Remote config is already fetched in startRemoteConfigTimer() which runs in the constructor,
@@ -327,7 +328,7 @@ export class Controller {
 			mcpHub: this.mcpHub,
 			updateTaskHistory: (historyItem) => this.updateTaskHistory(historyItem),
 			postStateToWebview: () => this.postStateToWebview(),
-			reinitExistingTaskFromId: (taskId) => this.reinitExistingTaskFromId(taskId),
+			reinitExistingTaskFromId: this.reinitExistingTaskFromId.bind(this),
 			cancelTask: () => this.cancelTask(),
 			shellIntegrationTimeout,
 			terminalReuseEnabled: terminalReuseEnabled ?? true,
@@ -344,6 +345,10 @@ export class Controller {
 			taskId,
 			taskLockAcquired,
 		})
+		if (retry) {
+			this.task.taskState.autoResumeDelay = retry.delay
+			this.task.taskState.autoRetryAttempts = retry.attempts
+		}
 		this.notifyTaskChanged()
 
 		if (historyItem) {
@@ -355,10 +360,10 @@ export class Controller {
 		return this.task.taskId
 	}
 
-	async reinitExistingTaskFromId(taskId: string) {
+	async reinitExistingTaskFromId(taskId: string, retry?: { delay: number; attempts: number }) {
 		const history = await this.getTaskWithId(taskId)
 		if (history) {
-			await this.initTask(undefined, undefined, undefined, history.historyItem)
+			await this.initTask(undefined, undefined, undefined, history.historyItem, undefined, retry)
 		}
 	}
 
@@ -406,6 +411,8 @@ export class Controller {
 	}
 
 	async togglePlanActMode(modeToSwitchTo: Mode, chatContent?: ChatContent): Promise<boolean> {
+		const respondingTask = this.task
+		const respondingAsk = respondingTask?.getPendingAskIdentity("plan_mode_respond")
 		const didSwitchToActMode = modeToSwitchTo === "act"
 
 		// Store mode to global state
@@ -423,15 +430,24 @@ export class Controller {
 		await this.postStateToWebview()
 
 		if (this.task) {
-			if (this.task.taskState.isAwaitingPlanResponse && didSwitchToActMode) {
-				this.task.taskState.didRespondToPlanAskBySwitchingMode = true
+			if (this.task !== respondingTask) return false
+			if (
+				this.task === respondingTask &&
+				respondingAsk &&
+				this.task.taskState.isAwaitingPlanResponse &&
+				didSwitchToActMode
+			) {
 				// Use chatContent if provided, otherwise use default message
-				await this.task.handleWebviewAskResponse(
+				const task = this.task
+				const accepted = await task.handleWebviewAskResponse(
 					"messageResponse",
 					chatContent?.message || "PLAN_MODE_TOGGLE_RESPONSE",
 					chatContent?.images || [],
 					chatContent?.files || [],
+					respondingAsk,
 				)
+				if (!accepted) return false
+				task.taskState.didRespondToPlanAskBySwitchingMode = true
 
 				return true
 			}
@@ -1031,6 +1047,7 @@ export class Controller {
 		if (this.task) {
 			// This task is being permanently detached, including any pending resume ask.
 			this.task.taskState.abandoned = true
+			this.task.taskState.pendingAsk = undefined
 			// Clear task settings cache when task ends
 			await this.stateManager.clearTaskSettings()
 		}

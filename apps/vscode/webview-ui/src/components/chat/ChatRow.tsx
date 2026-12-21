@@ -849,6 +849,7 @@ export const ChatRowContent = memo(
 								apiRequestFailedMessage={apiRequestFailedMessage}
 								clineMessages={clineMessages}
 								cost={cost}
+								failedRequestAsk={apiRequestFailedMessage ? lastModifiedMessage : undefined}
 								handleToggle={handleToggle}
 								isExpanded={isExpanded}
 								message={message}
@@ -1228,10 +1229,12 @@ export const ChatRowContent = memo(
 								</WithCopyButton>
 								<div className="pt-3">
 									<OptionsButtons
+										askMessage={message}
 										inputValue={inputValue}
 										isActive={
-											(isLast && lastModifiedMessage?.ask === "followup") ||
-											(!selected && options && options.length > 0)
+											!!message.askId &&
+											message.askId === lastModifiedMessage?.askId &&
+											message.taskId === lastModifiedMessage?.taskId
 										}
 										options={options}
 										selected={selected}
@@ -1289,10 +1292,12 @@ export const ChatRowContent = memo(
 									text={response || message.text || ""}
 								/>
 								<OptionsButtons
+									askMessage={message}
 									inputValue={inputValue}
 									isActive={
-										(isLast && lastModifiedMessage?.ask === "plan_mode_respond") ||
-										(!selected && options && options.length > 0)
+										!!message.askId &&
+										message.askId === lastModifiedMessage?.askId &&
+										message.taskId === lastModifiedMessage?.taskId
 									}
 									options={options}
 									selected={selected}

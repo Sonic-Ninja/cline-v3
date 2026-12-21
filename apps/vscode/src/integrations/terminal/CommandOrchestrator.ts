@@ -87,7 +87,11 @@ export async function orchestrateCommandExecution(
 			return undefined
 		}
 
-		return callbacks.ask(type, text, partial)
+		const response = callbacks.ask(type, text, partial)
+		// Capture this command's ask before yielding to terminal completion or a
+		// different command. Lifecycle cleanup must not resolve a newer prompt.
+		pendingCommandOutputIdentity = callbacks.getPendingAskIdentity?.()
+		return response
 	}
 
 	// Track command execution state
@@ -126,6 +130,7 @@ export async function orchestrateCommandExecution(
 	let bufferStuckTimer: NodeJS.Timeout | null = null
 	let commandOutputAskSequence = 0
 	let pendingCommandOutputAskId: number | null = null
+	let pendingCommandOutputIdentity: { taskId: string; askId: string } | undefined
 	let releasePendingCommandOutputAsk: (() => void) | null = null
 
 	const clearPendingCommandOutputAsk = () => {
@@ -138,7 +143,7 @@ export async function orchestrateCommandExecution(
 		if (!release) {
 			return
 		}
-		callbacks.resolvePendingAsk?.("messageResponse")
+		callbacks.resolvePendingAsk?.("messageResponse", pendingCommandOutputIdentity)
 		release()
 	}
 

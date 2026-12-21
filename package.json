@@ -15,7 +15,7 @@
     "build:cli": "npm run generate && npm --prefix apps/cli run build:production",
     "build:sdk": "npm run build:cli",
     "typecheck": "npm --prefix apps/vscode run check-types && npm --prefix apps/cli run typecheck",
-    "test": "npm run generate && npm --prefix apps/vscode run test:unit && npm --prefix apps/cli run test:run",
+    "test": "npm run generate && npm --prefix apps/vscode run test:unit && npm --prefix apps/vscode/webview-ui test && npm --prefix apps/cli run test:run",
     "test:cli": "npm run generate && npm --prefix apps/cli run test:run",
     "verify:package": "node scripts/verify-legacy-package.mjs",
     "package:extension": "node scripts/package-legacy-extension.mjs",

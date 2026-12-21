@@ -1,41 +1,29 @@
 /**
  * Script to install dependencies for running E2E tests in GitHub Actions.
  */
-import { downloadAndUnzipVSCode, SilentReporter } from "@vscode/test-electron"
 import { execa } from "execa"
-
-const TIMEOUT_MINUTE = 1
-const INSTALL_TIMEOUT_MS = TIMEOUT_MINUTE * 60 * 1000
-
-async function installVSCode() {
-	const VSCODE_APP_TYPE = "stable"
-	console.log("Downloading VS Code...")
-	return await downloadAndUnzipVSCode(VSCODE_APP_TYPE, undefined, new SilentReporter())
-}
+import { getPlaywrightCliPath, getVSCodeExecutable, runInstallStage, VSCODE_VERSION } from "./runtime.mjs"
 
 async function installChromium() {
-	console.log("Installing Playwright Chromium...")
 	try {
-		await execa("npm", ["exec", "playwright", "install", "chromium"], {
+		// Use the lockfile-installed CLI, including on Windows; never fetch a
+		// different Playwright release through an implicit npm exec install.
+		await execa(process.execPath, [getPlaywrightCliPath(), "install", "chromium"], {
 			stdio: "inherit",
+			timeout: 180_000,
 		})
-		console.log("Playwright Chromium installation completed successfully")
 	} catch (error) {
 		throw new Error(`Failed to install Playwright Chromium: ${error}`)
 	}
 }
 
-async function installDependencies() {
-	return Promise.all([installVSCode(), installChromium()])
-}
-
 async function main() {
-	const timeoutPromise = new Promise((_, reject) =>
-		setTimeout(() => reject(new Error("Installation timed out.")), INSTALL_TIMEOUT_MS),
-	)
-	await Promise.race([installDependencies(), timeoutPromise])
+	// Keep failures attributable to their stage and avoid competing cold-cache
+	// downloads. VS Code also enforces a 120s network-idle timeout with progress.
+	const executablePath = await runInstallStage(`VS Code ${VSCODE_VERSION} download`, () => getVSCodeExecutable())
+	console.log(`VS Code executable: ${executablePath}`)
+	await runInstallStage("Playwright Chromium installation", installChromium, 180_000)
 	console.log("Installation complete.")
-	process.exit(0)
 }
 
 main().catch((error) => {

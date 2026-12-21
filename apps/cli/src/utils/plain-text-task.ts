@@ -46,9 +46,7 @@ export interface PlainTextTaskOptions {
 export async function runPlainTextTask(options: PlainTextTaskOptions): Promise<boolean> {
 	const { controller, prompt, imageDataUrls, verbose, jsonOutput } = options
 
-	type Outcome =
-		| { success: true; text: string }
-		| { success: false; error: unknown }
+	type Outcome = { success: true; text: string } | { success: false; error: unknown }
 	let resolveCompletion!: (outcome: Outcome) => void
 	const completionPromise = new Promise<Outcome>((resolve) => {
 		resolveCompletion = resolve
@@ -62,8 +60,12 @@ export async function runPlainTextTask(options: PlainTextTaskOptions): Promise<b
 	}
 	const fail = (error: unknown) => settle({ success: false, error })
 
-	let resolveResumeReady!: () => void
-	const resumeReady = new Promise<void>((resolve) => {
+	type ResumeTarget = {
+		task: NonNullable<Controller["task"]>
+		identity: { taskId: string; askId: string }
+	}
+	let resolveResumeReady!: (target: ResumeTarget) => void
+	const resumeReady = new Promise<ResumeTarget>((resolve) => {
 		resolveResumeReady = resolve
 	})
 	let loadingTask = false
@@ -169,16 +171,27 @@ export async function runPlainTextTask(options: PlainTextTaskOptions): Promise<b
 					const messages = state.clineMessages ?? []
 					for (const message of messages) processMessage(message)
 					const last = messages.at(-1)
+					const task = controller.task
+					const pendingResume =
+						last?.ask === "resume_task" || last?.ask === "resume_completed_task"
+							? task?.getPendingAskIdentity(last.ask)
+							: undefined
 					if (
 						loadingTask &&
 						!last?.partial &&
-						controller.task?.taskId === options.taskId &&
-						(last?.ask === "resume_task" ||
-							last?.ask === "resume_completed_task")
+						task &&
+						task.taskId === options.taskId &&
+						last?.taskId === task.taskId &&
+						last.askId &&
+						pendingResume?.taskId === last.taskId &&
+						pendingResume.askId === last.askId &&
+						(last?.ask === "resume_task" || last?.ask === "resume_completed_task")
 					) {
-						resolveResumeReady()
-						if (isViewTaskOnly && !settled)
-							fail("Task is not complete; provide a prompt to resume it")
+						resolveResumeReady({
+							task,
+							identity: { taskId: last.taskId, askId: last.askId },
+						})
+						if (isViewTaskOnly && !settled) fail("Task is not complete; provide a prompt to resume it")
 					}
 				} catch (error) {
 					fail(error)
@@ -189,23 +202,25 @@ export async function runPlainTextTask(options: PlainTextTaskOptions): Promise<b
 		if (settled) return completionPromise
 		if (options.taskId) {
 			loadingTask = true
-			await showTaskWithId(
-				controller,
-				StringRequest.create({ value: options.taskId }),
-			)
+			await showTaskWithId(controller, StringRequest.create({ value: options.taskId }))
 			if (settled) return completionPromise
 			emitTaskStarted()
 			// Loading is asynchronous in the legacy controller. Wait for its actual
 			// resume ask, not an arbitrary delay that can race disk I/O and lose input.
-			await Promise.race([resumeReady, completionPromise])
+			const target = await Promise.race([resumeReady, completionPromise.then(() => undefined)])
 			if (settled) return completionPromise
-			if (prompt && controller.task) {
+			if (prompt && target) {
+				if (controller.task !== target.task) throw new Error("Task changed before its resume request was answered")
 				runCutoffTs = Date.now()
 				runStarted = true
-				await controller.task.handleWebviewAskResponse(
+				const accepted = await target.task.handleWebviewAskResponse(
 					"messageResponse",
 					prompt,
+					imageDataUrls,
+					undefined,
+					target.identity,
 				)
+				if (!accepted) throw new Error("Task resume request expired")
 			}
 		} else if (prompt) {
 			runCutoffTs = Date.now()
@@ -221,10 +236,7 @@ export async function runPlainTextTask(options: PlainTextTaskOptions): Promise<b
 	let outcome: Outcome
 	try {
 		if (options.timeoutSeconds) {
-			timeout = setTimeout(
-				() => fail(new Error("Timeout")),
-				options.timeoutSeconds * 1000,
-			)
+			timeout = setTimeout(() => fail(new Error("Timeout")), options.timeoutSeconds * 1000)
 		}
 		// Completion never rejects before startup has been awaited. Racing also
 		// applies an explicit timeout to slow task loading, without extending it.
@@ -238,14 +250,8 @@ export async function runPlainTextTask(options: PlainTextTaskOptions): Promise<b
 	}
 
 	if (!outcome.success) {
-		const errMsg =
-			outcome.error instanceof Error
-				? outcome.error.message
-				: String(outcome.error)
-		if (jsonOutput)
-			process.stdout.write(
-				JSON.stringify({ type: "error", message: errMsg }) + "\n",
-			)
+		const errMsg = outcome.error instanceof Error ? outcome.error.message : String(outcome.error)
+		if (jsonOutput) process.stdout.write(JSON.stringify({ type: "error", message: errMsg }) + "\n")
 		else process.stderr.write(`Error: ${errMsg}\n`)
 	} else if (!jsonOutput && !verbose) {
 		process.stdout.write(outcome.text + "\n")

@@ -66,12 +66,12 @@ export const AskPrompt: React.FC<AskPromptProps> = ({ onRespond }) => {
 	const lastAskMessage = useLastCompletedAskMessage()
 	const [textInput, setTextInput] = useState("")
 	const [responded, setResponded] = useState(false)
-	const lastAskTs = useRef<number | null>(null)
+	const lastAskId = useRef<string | undefined>(undefined)
 
 	// Reset state when ask message changes
 	useEffect(() => {
-		if (lastAskMessage && lastAskMessage.ts !== lastAskTs.current) {
-			lastAskTs.current = lastAskMessage.ts
+		if (lastAskMessage && lastAskMessage.askId !== lastAskId.current) {
+			lastAskId.current = lastAskMessage.askId
 			setTextInput("")
 			setResponded(false)
 		}
@@ -79,22 +79,39 @@ export const AskPrompt: React.FC<AskPromptProps> = ({ onRespond }) => {
 
 	const sendResponse = useCallback(
 		async (responseType: string, text?: string) => {
-			if (responded || !controller?.task) {
+			const task = controller?.task
+			if (responded || !task || !lastAskMessage?.taskId || !lastAskMessage.askId || task.taskId !== lastAskMessage.taskId) {
 				return
+			}
+			const identity = {
+				taskId: lastAskMessage.taskId,
+				askId: lastAskMessage.askId,
 			}
 			setResponded(true)
 			try {
-				await controller.task.handleWebviewAskResponse(responseType, text)
-				onRespond?.(text || responseType)
+				const accepted = await task.handleWebviewAskResponse(responseType, text, undefined, undefined, identity)
+				if (accepted) onRespond?.(text || responseType)
+				else if (lastAskId.current === identity.askId) setResponded(false)
 			} catch {
 				// Controller may be disposed
+				if (lastAskId.current === identity.askId) setResponded(false)
 			}
 		},
-		[controller, responded, onRespond],
+		[controller, lastAskMessage, responded, onRespond],
 	)
 
 	const toggleToActMode = useCallback(async () => {
-		if (responded || !controller) {
+		const displayedAsk = lastAskMessage
+		const identity = controller?.task?.getPendingAskIdentity("plan_mode_respond")
+		if (
+			responded ||
+			!controller ||
+			!identity ||
+			!displayedAsk?.taskId ||
+			!displayedAsk.askId ||
+			identity.taskId !== displayedAsk.taskId ||
+			identity.askId !== displayedAsk.askId
+		) {
 			return
 		}
 		setResponded(true)
@@ -104,7 +121,7 @@ export const AskPrompt: React.FC<AskPromptProps> = ({ onRespond }) => {
 		} catch {
 			// Controller may be disposed
 		}
-	}, [controller, responded, onRespond])
+	}, [controller, lastAskMessage, responded, onRespond])
 
 	// Handle keyboard input
 	useInput(

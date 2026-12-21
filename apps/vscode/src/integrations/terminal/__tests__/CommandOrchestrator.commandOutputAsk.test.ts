@@ -88,6 +88,35 @@ async function waitFor(predicate: () => boolean, timeoutMs = 300): Promise<void>
 }
 
 describe("CommandOrchestrator command_output ask lifecycle", () => {
+	it("releases the captured command prompt identity after another prompt becomes active", async () => {
+		const process = new FakeTerminalProcess()
+		const callbacks = createCallbacks()
+		const originalIdentity = { taskId: "task", askId: "command-output-ask" }
+		let currentIdentity = originalIdentity
+		let captured: typeof originalIdentity | undefined
+		let release!: (value: { response: "messageResponse" }) => void
+		let askStarted = false
+		callbacks.getPendingAskIdentity = () => currentIdentity
+		callbacks.ask = () => {
+			askStarted = true
+			return new Promise((resolve) => {
+				release = resolve
+			})
+		}
+		callbacks.resolvePendingAsk = (_response, identity) => {
+			captured = identity
+			release({ response: "messageResponse" })
+		}
+		const operation = orchestrateCommandExecution(process.asResultPromise(), createTerminalManager(), callbacks, {
+			command: "echo test",
+		})
+		process.emit("line", "output")
+		await waitFor(() => askStarted, CHUNK_DEBOUNCE_MS + 300)
+		currentIdentity = { taskId: "task", askId: "different-tool-ask" }
+		process.complete({ exitCode: 0, signal: null })
+		await operation
+		assert.deepEqual(captured, originalIdentity)
+	})
 	it("settles a pending command_output ask when the process completes", async () => {
 		const process = new FakeTerminalProcess()
 		let askCalls = 0

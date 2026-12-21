@@ -84,13 +84,21 @@ describe("ClineAPI Core Functionality", () => {
 	describe("sendMessage", () => {
 		it("should send message to active task", async () => {
 			const mockTask = {
-				handleWebviewAskResponse: sandbox.stub().resolves(),
+				handleWebviewAskResponse: sandbox.stub().resolves(true),
+				getPendingAskIdentity: sandbox.stub().returns({ taskId: "task-1", askId: "ask-1" }),
 			}
 			mockController.task = mockTask
 
-			await api.sendMessage("Test message", ["image.png"])
+			await api.sendMessage("Test message", ["image.png"], { taskId: "task-1", askId: "ask-1" })
 
-			sinon.assert.calledWith(mockTask.handleWebviewAskResponse, "messageResponse", "Test message", ["image.png"])
+			sinon.assert.calledWith(
+				mockTask.handleWebviewAskResponse,
+				"messageResponse",
+				"Test message",
+				["image.png"],
+				undefined,
+				{ taskId: "task-1", askId: "ask-1" },
+			)
 		})
 
 		it("should handle no active task gracefully", async () => {
@@ -101,24 +109,32 @@ describe("ClineAPI Core Functionality", () => {
 
 		it("should handle empty message", async () => {
 			const mockTask = {
-				handleWebviewAskResponse: sandbox.stub().resolves(),
+				handleWebviewAskResponse: sandbox.stub().resolves(true),
+				getPendingAskIdentity: sandbox.stub().returns({ taskId: "task-1", askId: "ask-1" }),
 			}
 			mockController.task = mockTask
 
-			await api.sendMessage("", [])
+			await api.sendMessage("", [], { taskId: "task-1", askId: "ask-1" })
 
-			sinon.assert.calledWith(mockTask.handleWebviewAskResponse, "messageResponse", "", [])
+			sinon.assert.calledWith(mockTask.handleWebviewAskResponse, "messageResponse", "", [], undefined, {
+				taskId: "task-1",
+				askId: "ask-1",
+			})
 		})
 
 		it("should handle undefined message", async () => {
 			const mockTask = {
-				handleWebviewAskResponse: sandbox.stub().resolves(),
+				handleWebviewAskResponse: sandbox.stub().resolves(true),
+				getPendingAskIdentity: sandbox.stub().returns({ taskId: "task-1", askId: "ask-1" }),
 			}
 			mockController.task = mockTask
 
-			await api.sendMessage(undefined, [])
+			await api.sendMessage(undefined, [], { taskId: "task-1", askId: "ask-1" })
 
-			sinon.assert.calledWith(mockTask.handleWebviewAskResponse, "messageResponse", "", [])
+			sinon.assert.calledWith(mockTask.handleWebviewAskResponse, "messageResponse", "", [], undefined, {
+				taskId: "task-1",
+				askId: "ask-1",
+			})
 		})
 	})
 
@@ -126,19 +142,23 @@ describe("ClineAPI Core Functionality", () => {
 		describe("pressPrimaryButton", () => {
 			it("should handle primary button press with active task", async () => {
 				const mockTask = {
-					handleWebviewAskResponse: sandbox.stub().resolves(),
+					handleWebviewAskResponse: sandbox.stub().resolves(true),
+					getPendingAskIdentity: sandbox.stub().returns({ taskId: "task-1", askId: "ask-1" }),
 				}
 				mockController.task = mockTask
 
-				await api.pressPrimaryButton()
+				await api.pressPrimaryButton({ taskId: "task-1", askId: "ask-1" })
 
-				sinon.assert.calledWith(mockTask.handleWebviewAskResponse, "yesButtonClicked", "", [])
+				sinon.assert.calledWith(mockTask.handleWebviewAskResponse, "yesButtonClicked", "", [], undefined, {
+					taskId: "task-1",
+					askId: "ask-1",
+				})
 			})
 
 			it("should handle primary button press with no active task", async () => {
 				mockController.task = undefined
 
-				await api.pressPrimaryButton()
+				await api.pressPrimaryButton({ taskId: "task-1", askId: "ask-1" })
 
 				sinon.assert.calledWith(mockLoggerError, "No active task to press button for")
 			})
@@ -147,19 +167,23 @@ describe("ClineAPI Core Functionality", () => {
 		describe("pressSecondaryButton", () => {
 			it("should handle secondary button press with active task", async () => {
 				const mockTask = {
-					handleWebviewAskResponse: sandbox.stub().resolves(),
+					handleWebviewAskResponse: sandbox.stub().resolves(true),
+					getPendingAskIdentity: sandbox.stub().returns({ taskId: "task-1", askId: "ask-1" }),
 				}
 				mockController.task = mockTask
 
-				await api.pressSecondaryButton()
+				await api.pressSecondaryButton({ taskId: "task-1", askId: "ask-1" })
 
-				sinon.assert.calledWith(mockTask.handleWebviewAskResponse, "noButtonClicked", "", [])
+				sinon.assert.calledWith(mockTask.handleWebviewAskResponse, "noButtonClicked", "", [], undefined, {
+					taskId: "task-1",
+					askId: "ask-1",
+				})
 			})
 
 			it("should handle secondary button press with no active task", async () => {
 				mockController.task = undefined
 
-				await api.pressSecondaryButton()
+				await api.pressSecondaryButton({ taskId: "task-1", askId: "ask-1" })
 
 				sinon.assert.calledWith(mockLoggerError, "No active task to press button for")
 			})

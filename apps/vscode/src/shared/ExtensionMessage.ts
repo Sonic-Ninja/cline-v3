@@ -117,6 +117,9 @@ export interface ExtensionState {
 
 export interface ClineMessage {
 	ts: number
+	/** Correlation identity of a complete, actionable ask. Never infer it from ts. */
+	taskId?: string
+	askId?: string
 	type: "ask" | "say"
 	ask?: ClineAsk
 	say?: ClineSay

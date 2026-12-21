@@ -9,13 +9,14 @@ import { ClineError, ClineErrorType } from "../../../../src/services/error/Cline
 const _errorColor = "var(--vscode-errorForeground)"
 
 interface ErrorRowProps {
+	askMessage?: ClineMessage
 	message: ClineMessage
 	errorType: "error" | "mistake_limit_reached" | "diff_error" | "clineignore_error"
 	apiRequestFailedMessage?: string
 	apiReqStreamingFailedMessage?: string
 }
 
-const ErrorRow = memo(({ message, errorType, apiRequestFailedMessage, apiReqStreamingFailedMessage }: ErrorRowProps) => {
+const ErrorRow = memo(({ message, askMessage, errorType, apiRequestFailedMessage, apiReqStreamingFailedMessage }: ErrorRowProps) => {
 	const { clineUser } = useClineAuth()
 	const rawApiError = apiRequestFailedMessage || apiReqStreamingFailedMessage
 
@@ -39,6 +40,7 @@ const ErrorRow = memo(({ message, errorType, apiRequestFailedMessage, apiReqStre
 						const errorDetails = clineError._error?.details
 						return (
 							<CreditLimitError
+								askMessage={askMessage ?? message}
 								buyCreditsUrl={errorDetails?.buy_credits_url}
 								currentBalance={errorDetails?.current_balance}
 								message={errorDetails?.message}

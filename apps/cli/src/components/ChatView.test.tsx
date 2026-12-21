@@ -7,13 +7,18 @@
 
 import { Text } from "ink"
 import { cleanup, render } from "ink-testing-library"
-import React from "react"
+import React, { act } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { useTaskState } from "../context/TaskContext"
+import { getButtonConfig } from "./ActionButtons"
 import { ChatView } from "./ChatView"
 
 // Observe the rendered shutdown state instead of assuming Ink flushes in 60ms.
 const waitForInputHidden = (lastFrame: () => string | undefined) =>
-	vi.waitFor(() => expect(lastFrame()).not.toContain("Input:"), { timeout: 2000, interval: 10 })
+	vi.waitFor(() => expect(lastFrame()).not.toContain("Input:"), {
+		timeout: 2000,
+		interval: 10,
+	})
 
 afterEach(() => cleanup())
 
@@ -82,7 +87,8 @@ vi.mock("@/core/storage/StateManager", () => ({
 }))
 
 // Mock child components that aren't under test
-vi.mock("./ActionButtons", () => ({
+vi.mock("./ActionButtons", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./ActionButtons")>()),
 	ActionButtons: () => React.createElement(Text, null, "ActionButtons"),
 	getButtonConfig: vi.fn(() => ({ enableButtons: false })),
 }))
@@ -112,6 +118,16 @@ vi.mock("./SettingsPanelContent", () => ({
 	SettingsPanelContent: () => React.createElement(Text, null, "SettingsPanel"),
 }))
 
+vi.mock("./SkillsPanelContent", () => ({
+	SkillsPanelContent: () => React.createElement(Text, null, "SkillsPanel"),
+}))
+
+vi.mock("./HelpPanelContent", () => ({
+	HelpPanelContent: () => React.createElement(Text, null, "HelpPanel"),
+}))
+
+vi.mock("./ModelPicker", () => ({ providerModels: {} }))
+
 vi.mock("./SlashCommandMenu", () => ({
 	SlashCommandMenu: () => React.createElement(Text, null, "SlashMenu"),
 }))
@@ -123,7 +139,11 @@ vi.mock("./ThinkingIndicator", () => ({
 // Mock utility functions
 vi.mock("../utils/file-search", () => ({
 	checkAndWarnRipgrepMissing: vi.fn(() => false),
-	extractMentionQuery: vi.fn(() => ({ inMentionMode: false, query: "", atIndex: -1 })),
+	extractMentionQuery: vi.fn(() => ({
+		inMentionMode: false,
+		query: "",
+		atIndex: -1,
+	})),
 	getRipgrepInstallInstructions: vi.fn(() => "brew install ripgrep"),
 	insertMention: vi.fn((text: string) => text),
 	searchWorkspaceFiles: vi.fn(async () => []),
@@ -133,7 +153,11 @@ vi.mock("../utils/slash-commands", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../utils/slash-commands")>()
 	return {
 		...actual,
-		extractSlashQuery: vi.fn(() => ({ inSlashMode: false, query: "", slashIndex: -1 })),
+		extractSlashQuery: vi.fn(() => ({
+			inSlashMode: false,
+			query: "",
+			slashIndex: -1,
+		})),
 		filterCommands: vi.fn(() => []),
 		insertSlashCommand: vi.fn((text: string) => text),
 		sortCommandsWorkflowsFirst: vi.fn((cmds: unknown[]) => cmds),
@@ -144,9 +168,12 @@ vi.mock("../utils/input", () => ({
 	isMouseEscapeSequence: vi.fn(() => false),
 }))
 
-vi.mock("../utils/parser", () => ({
-	jsonParseSafe: vi.fn((_text: string, defaultValue: unknown) => defaultValue),
-	parseImagesFromInput: vi.fn((text: string) => ({ prompt: text, imagePaths: [] })),
+vi.mock("../utils/parser", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../utils/parser")>()),
+	parseImagesFromInput: vi.fn((text: string) => ({
+		prompt: text,
+		imagePaths: [],
+	})),
 }))
 
 vi.mock("../utils/tools", () => ({
@@ -322,5 +349,188 @@ describe("ChatView UI State During Exit", () => {
 		expect(frameAfter).toContain("Auto-approve")
 		// Input should be hidden
 		expect(frameAfter).not.toContain("Input:")
+	})
+})
+
+describe("ChatView correlated approvals and resume", () => {
+	const createController = () => ({
+		task: {
+			taskId: "requested-task",
+			getPendingAskIdentity: vi.fn<(type: string) => { taskId: string; askId: string } | undefined>(() => undefined),
+			handleWebviewAskResponse: vi.fn().mockResolvedValue(true),
+		},
+		initTask: vi.fn(),
+	})
+
+	beforeEach(() => {
+		vi.clearAllMocks()
+		shutdownMockState.reset()
+	})
+	afterEach(() => {
+		vi.useRealTimers()
+		vi.mocked(useTaskState).mockReturnValue({
+			clineMessages: [],
+			mode: "act",
+		} as ReturnType<typeof useTaskState>)
+		vi.mocked(getButtonConfig).mockReturnValue({
+			enableButtons: false,
+			sendingDisabled: false,
+		})
+	})
+
+	it("attaches the displayed ask token to keyboard approval", async () => {
+		const controller = createController()
+		vi.mocked(useTaskState).mockReturnValue({
+			clineMessages: [
+				{
+					ts: 1,
+					type: "ask",
+					ask: "tool",
+					taskId: "requested-task",
+					askId: "displayed-ask",
+					text: "Approval",
+				},
+			],
+			mode: "act",
+		} as ReturnType<typeof useTaskState>)
+		vi.mocked(getButtonConfig).mockReturnValue({
+			enableButtons: true,
+			sendingDisabled: false,
+			primaryText: "Approve",
+			primaryAction: "approve",
+		})
+		const { stdin } = render(<ChatView controller={controller} />)
+		stdin.write("1")
+		await vi.waitFor(() =>
+			expect(controller.task.handleWebviewAskResponse).toHaveBeenCalledExactlyOnceWith(
+				"yesButtonClicked",
+				undefined,
+				undefined,
+				undefined,
+				{ taskId: "requested-task", askId: "displayed-ask" },
+			),
+		)
+	})
+
+	it("preserves draft text and restores controls when the ask response is rejected", async () => {
+		const controller = createController()
+		controller.task.handleWebviewAskResponse.mockResolvedValue(false)
+		let resolveResponse!: (accepted: boolean) => void
+		const response = new Promise<boolean>((resolve) => { resolveResponse = resolve })
+		controller.task.handleWebviewAskResponse.mockReturnValueOnce(response)
+		vi.mocked(useTaskState).mockReturnValue({
+			clineMessages: [
+				{
+					ts: 1,
+					type: "ask",
+					ask: "followup",
+					taskId: "requested-task",
+					askId: "stale-ask",
+					text: JSON.stringify({ question: "Question", options: ["Continue"] }),
+				},
+			],
+			mode: "act",
+		} as ReturnType<typeof useTaskState>)
+		const { stdin, lastFrame, rerender } = render(<ChatView controller={controller} />)
+		await act(async () => { stdin.write("Keep my draft") })
+		await vi.waitFor(() => expect(lastFrame()).toContain("Input: Keep my draft"), { timeout: 2000, interval: 10 })
+		await act(async () => { stdin.write("\r") })
+		await vi.waitFor(() => expect(controller.task.handleWebviewAskResponse).toHaveBeenCalledOnce())
+		await act(async () => { rerender(<ChatView controller={controller} />) })
+		await vi.waitFor(() => {
+			expect(lastFrame()).toContain("(1-1 or type)")
+			expect(lastFrame()).toContain("Input: Keep my draft")
+		}, { timeout: 2000, interval: 10 })
+		// A second Enter while the answer is pending must not dispatch again or
+		// route the draft into the new-task handler.
+		await act(async () => { stdin.write("\r") })
+		expect(controller.task.handleWebviewAskResponse).toHaveBeenCalledOnce()
+		await act(async () => {
+			resolveResponse(false)
+			await response
+			rerender(<ChatView controller={controller} />)
+		})
+		await vi.waitFor(() => expect(lastFrame()).toContain("(1-1 or type)"), { timeout: 2000, interval: 10 })
+		await act(async () => { stdin.write("\r") })
+		await vi.waitFor(() => expect(controller.task.handleWebviewAskResponse).toHaveBeenCalledTimes(2))
+		expect(controller.initTask).not.toHaveBeenCalled()
+		expect(lastFrame()).toContain("Input: Keep my draft")
+		expect(controller.task.handleWebviewAskResponse).toHaveBeenLastCalledWith(
+			"messageResponse",
+			"Keep my draft",
+			undefined,
+			undefined,
+			{ taskId: "requested-task", askId: "stale-ask" },
+		)
+	})
+
+	it("waits for the requested task's resume ask instead of answering a current tool ask", async () => {
+		vi.useFakeTimers()
+		const controller = createController()
+		const onError = vi.fn()
+		render(<ChatView controller={controller} taskId="requested-task" initialPrompt="Continue" onError={onError} />)
+		await vi.advanceTimersByTimeAsync(100)
+		expect(controller.task.getPendingAskIdentity).toHaveBeenCalledWith("resume_task")
+		expect(controller.task.getPendingAskIdentity).toHaveBeenCalledWith("resume_completed_task")
+		expect(controller.task.handleWebviewAskResponse).not.toHaveBeenCalled()
+		controller.task.getPendingAskIdentity.mockImplementation((type) =>
+			type === "resume_task" ? { taskId: "requested-task", askId: "resume-ask" } : undefined,
+		)
+		await vi.advanceTimersByTimeAsync(100)
+		expect(controller.task.handleWebviewAskResponse).toHaveBeenCalledExactlyOnceWith(
+			"messageResponse",
+			"Continue",
+			undefined,
+			undefined,
+			{ taskId: "requested-task", askId: "resume-ask" },
+		)
+		expect(controller.initTask).not.toHaveBeenCalled()
+		expect(onError).not.toHaveBeenCalled()
+	})
+
+	it("fails readiness without answering an unrelated task or creating a new task", async () => {
+		vi.useFakeTimers()
+		const controller = createController()
+		controller.task.taskId = "unrelated-task"
+		controller.task.getPendingAskIdentity.mockReturnValue({
+			taskId: "unrelated-task",
+			askId: "unrelated-ask",
+		})
+		const onError = vi.fn()
+		render(<ChatView controller={controller} taskId="requested-task" initialPrompt="Continue" onError={onError} />)
+		await vi.advanceTimersByTimeAsync(5100)
+		expect(controller.task.handleWebviewAskResponse).not.toHaveBeenCalled()
+		expect(controller.initTask).not.toHaveBeenCalled()
+		expect(onError).toHaveBeenCalledOnce()
+	})
+
+	it("does not submit a delayed resume after the view unmounts", async () => {
+		vi.useFakeTimers()
+		const controller = createController()
+		const { unmount } = render(<ChatView controller={controller} taskId="requested-task" initialPrompt="Continue" />)
+		await vi.advanceTimersByTimeAsync(100)
+		unmount()
+		controller.task.getPendingAskIdentity.mockReturnValue({
+			taskId: "requested-task",
+			askId: "late-ask",
+		})
+		await vi.advanceTimersByTimeAsync(100)
+		expect(controller.task.handleWebviewAskResponse).not.toHaveBeenCalled()
+	})
+
+	it("does not follow a replacement Task with the same ID while waiting for resume", async () => {
+		vi.useFakeTimers()
+		const controller = createController()
+		const original = controller.task
+		const replacement = createController().task
+		replacement.getPendingAskIdentity.mockReturnValue({ taskId: "requested-task", askId: "replacement-ask" })
+		const onError = vi.fn()
+		render(<ChatView controller={controller} taskId="requested-task" initialPrompt="Continue" onError={onError} />)
+		await vi.advanceTimersByTimeAsync(100)
+		controller.task = replacement
+		await vi.advanceTimersByTimeAsync(100)
+		expect(original.handleWebviewAskResponse).not.toHaveBeenCalled()
+		expect(replacement.handleWebviewAskResponse).not.toHaveBeenCalled()
+		expect(onError).toHaveBeenCalledOnce()
 	})
 })

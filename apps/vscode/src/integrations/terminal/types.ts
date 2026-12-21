@@ -329,7 +329,8 @@ export interface CommandExecutorCallbacks {
 	 */
 	ask: (type: string, text?: string, partial?: boolean) => Promise<AskResponse>
 	/** Resolve the currently pending ask (if any). Used to release command_output waits on terminal lifecycle transitions. */
-	resolvePendingAsk?: (response: AskResponse["response"]) => void
+	resolvePendingAsk?: (response: AskResponse["response"], identity?: { taskId: string; askId: string }) => void
+	getPendingAskIdentity?: () => { taskId: string; askId: string } | undefined
 	/** Update the background command running state in the controller */
 	updateBackgroundCommandState: (running: boolean) => void
 	/**

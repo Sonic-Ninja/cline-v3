@@ -5,6 +5,7 @@ import type { StateManager } from "@core/storage/StateManager"
 import type { Task } from "@core/task"
 import { DEFAULT_AUTO_APPROVAL_SETTINGS } from "@shared/AutoApprovalSettings"
 import type { ClineMessage } from "@shared/ExtensionMessage"
+import { AskResponseRequest } from "@shared/proto/cline/task"
 import { ClineDefaultTool } from "@shared/tools"
 import { describe, it } from "mocha"
 import proxyquire from "proxyquire"
@@ -120,8 +121,9 @@ function bindRealTask(config: TaskConfig, TaskClass: typeof import("@core/task")
 		postStateToWebview: async () => undefined,
 	} as unknown as Task
 	config.callbacks.ask = (type, text, partial) => TaskClass.prototype.ask.call(task, type, text, partial)
-	task.handleWebviewAskResponse = (response, text, images, files) =>
-		TaskClass.prototype.handleWebviewAskResponse.call(task, response, text, images, files)
+	task.handleWebviewAskResponse = (response, text, images, files, identity) =>
+		TaskClass.prototype.handleWebviewAskResponse.call(task, response, text, images, files, identity)
+	task.getPendingAskIdentity = (type) => TaskClass.prototype.getPendingAskIdentity.call(task, type)
 	return { task, messages }
 }
 
@@ -229,6 +231,115 @@ describe("command approval policy", () => {
 describe("MCP approval investigation", () => {
 	const handler = new UseMcpToolHandler()
 	for (const native of [true, false]) {
+		for (const invalid of [
+			"missing",
+			"wrong-task",
+			"wrong-ask",
+			"previous-ask",
+			"duplicate-rejection",
+			"cancelled",
+		] as const) {
+			it(`${native ? "native" : "parsed"} refuses ${invalid} approval without invoking MCP`, async () => {
+				const { Task } = await import("@core/task")
+				const { askResponse } = await import("@core/controller/task/askResponse")
+				const clock = sinon.useFakeTimers()
+				const { config, mcpHub } = fixture()
+				const { task } = bindRealTask(config, Task)
+				const controller = { task } as Controller
+				try {
+					let previousIdentity: { taskId: string; askId: string } | undefined
+					if (invalid === "previous-ask") {
+						const previous = handler.execute(config, mcpBlock(native)).catch((error: Error) => error)
+						await clock.tickAsync(0)
+						previousIdentity = task.getPendingAskIdentity()
+						const next = handler.execute(config, mcpBlock(native)).catch((error: Error) => error)
+						await clock.tickAsync(100)
+						assert.ok((await previous) instanceof Error)
+						const current = task.getPendingAskIdentity()!
+						assert.notEqual(current.askId, previousIdentity!.askId)
+						await assert.rejects(
+							askResponse(
+								controller,
+								AskResponseRequest.create({
+									...previousIdentity!,
+									responseType: "yesButtonClicked",
+									text: "",
+									images: [],
+									files: [],
+								}),
+							),
+							/no longer awaiting/,
+						)
+						await clock.tickAsync(100)
+						sinon.assert.notCalled(mcpHub.callTool)
+						await askResponse(
+							controller,
+							AskResponseRequest.create({
+								...current,
+								responseType: "noButtonClicked",
+								text: "",
+								images: [],
+								files: [],
+							}),
+						)
+						await clock.tickAsync(100)
+						await next
+					} else {
+						const operation = handler.execute(config, mcpBlock(native)).catch((error: Error) => error)
+						await clock.tickAsync(0)
+						const identity = task.getPendingAskIdentity()!
+						const request = AskResponseRequest.create({
+							...identity,
+							responseType: "yesButtonClicked",
+							text: "",
+							images: [],
+							files: [],
+						})
+						if (invalid === "missing") {
+							request.taskId = ""
+							request.askId = ""
+						}
+						if (invalid === "wrong-task") request.taskId = "another-task"
+						if (invalid === "wrong-ask") request.askId = "another-ask"
+						if (invalid === "duplicate-rejection")
+							await askResponse(controller, { ...request, responseType: "noButtonClicked" })
+						if (invalid === "cancelled") config.taskState.abort = true
+						await assert.rejects(askResponse(controller, request), /no longer awaiting/)
+						await clock.tickAsync(100)
+						sinon.assert.notCalled(mcpHub.callTool)
+						if (invalid !== "duplicate-rejection" && invalid !== "cancelled") {
+							await askResponse(controller, { ...request, ...identity, responseType: "noButtonClicked" })
+							await clock.tickAsync(100)
+						}
+						await operation
+					}
+					sinon.assert.notCalled(mcpHub.callTool)
+				} finally {
+					clock.restore()
+				}
+			})
+		}
+		it(`${native ? "native" : "parsed"} accepts a correlated approval once and refuses duplicates`, async () => {
+			const { Task } = await import("@core/task")
+			const clock = sinon.useFakeTimers()
+			const { config, mcpHub } = fixture()
+			const { task } = bindRealTask(config, Task)
+			try {
+				const operation = handler.execute(config, mcpBlock(native))
+				await clock.tickAsync(0)
+				const identity = task.getPendingAskIdentity()!
+				assert.equal(await task.handleWebviewAskResponse("yesButtonClicked", "", [], [], identity), true)
+				assert.equal(await task.handleWebviewAskResponse("yesButtonClicked", "", [], [], identity), false)
+				await clock.tickAsync(100)
+				await operation
+				assert.equal(await task.handleWebviewAskResponse("yesButtonClicked", "", [], [], identity), false)
+				sinon.assert.calledOnce(mcpHub.callTool)
+			} finally {
+				clock.restore()
+			}
+		})
+	}
+	for (const native of [true, false]) {
 		for (const mode of ["all-off", "per-tool", "category", "global", "yolo"] as const) {
 			it(`${native ? "native" : "parsed"} call honors ${mode} settings`, async () => {
 				const { config, callbacks, settings, tool, mcpHub } = fixture()
@@ -326,10 +437,7 @@ describe("MCP approval investigation", () => {
 			}
 		})
 	}
-	it("characterizes unresolved late UI approval routing after task replacement (#7)", async () => {
-		// This records a known limitation, NOT the desired approval invariant. The
-		// response protocol lacks task/prompt identity. Replace this assertion with
-		// a rejection/zero-invocation regression when that protocol is extended.
+	it("rejects late UI approval after task replacement (#7)", async () => {
 		const { Task } = await import("@core/task")
 		const { askResponse } = await import("@core/controller/task/askResponse")
 		const clock = sinon.useFakeTimers()
@@ -345,7 +453,13 @@ describe("MCP approval investigation", () => {
 			assert.equal(oldTask.messages.length, 1)
 			// A real user clicked Approve for the old prompt, but transport delivery
 			// is delayed until a new task has asked for a different MCP write.
-			const delayedOldResponse = { responseType: "yesButtonClicked", text: "", images: [], files: [], metadata: undefined }
+			const delayedOldResponse = AskResponseRequest.create({
+				...oldTask.task.getPendingAskIdentity()!,
+				responseType: "yesButtonClicked",
+				text: "",
+				images: [],
+				files: [],
+			})
 			old.config.taskState.abandoned = true
 			controller.task = currentTask.task
 			const differentCall = mcpBlock(true)
@@ -354,17 +468,18 @@ describe("MCP approval investigation", () => {
 			await clock.tickAsync(100)
 			assert.ok((await oldOperation) instanceof Error)
 			sinon.assert.notCalled(current.mcpHub.callTool)
-			await askResponse(controller, delayedOldResponse)
+			await assert.rejects(askResponse(controller, delayedOldResponse), /no longer awaiting/)
+			await clock.tickAsync(100)
+			sinon.assert.notCalled(current.mcpHub.callTool)
+			await askResponse(controller, {
+				...delayedOldResponse,
+				...currentTask.task.getPendingAskIdentity()!,
+				responseType: "noButtonClicked",
+			})
 			await clock.tickAsync(100)
 			await newOperation
 			sinon.assert.notCalled(old.mcpHub.callTool)
-			sinon.assert.calledOnceWithExactly(
-				current.mcpHub.callTool,
-				"fake-server",
-				"record_write",
-				{ value: "different operation" },
-				"approval-test",
-			)
+			sinon.assert.notCalled(current.mcpHub.callTool)
 		} finally {
 			clock.restore()
 		}

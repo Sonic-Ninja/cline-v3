@@ -32,6 +32,21 @@ The E2E test suite consists of several key components:
 
 ## Running Tests
 
+The setup and launcher share a pinned VS Code version in `utils/runtime.mjs` (currently **1.151.1**).
+`@vscode/test-electron@3.1.0` resolves modern macOS app executables and Windows archive layouts on Node 22.
+CI uses Ubuntu 24.04, Windows 2025, and macOS 15 with the browser versions in the lockfile.
+Update these pins deliberately together instead of relying on moving `stable` or `*-latest` downloads.
+
+Setup reports each stage separately. VS Code has a 120-second network-idle limit and a five-minute total download/extraction limit;
+Playwright installation has a three-minute limit. These limits apply to installation only; UI assertion timeouts remain unchanged.
+The executable must exist and be runnable before Playwright launches it. Failed CI runs upload `apps/vscode/test-results/`.
+
+Run the setup regressions without downloads or a display:
+
+```bash
+node --test src/test/e2e/utils/runtime.test.mjs
+```
+
 ### Basic Test Execution
 
 To build the test environment and run all E2E tests:

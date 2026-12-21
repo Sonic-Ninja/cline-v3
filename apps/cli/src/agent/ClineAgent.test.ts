@@ -67,16 +67,34 @@ class FakeMessages extends EventEmitter {
 	}
 
 	add(message: ClineMessage): void {
+		if (message.type === "ask" && !message.partial) {
+			message = { taskId: "test-task", askId: `ask-${message.ts}`, ...message }
+		}
 		this.messages.push(message)
-		this.emit("clineMessagesChanged", { type: "add", messages: this.messages, message })
+		this.emit("clineMessagesChanged", {
+			type: "add",
+			messages: this.messages,
+			message,
+		})
 	}
 }
 
 function createTask() {
+	const messageStateHandler = new FakeMessages()
 	return {
 		taskId: "test-task",
-		messageStateHandler: new FakeMessages(),
-		handleWebviewAskResponse: vi.fn().mockResolvedValue(undefined),
+		messageStateHandler,
+		getPendingAskIdentity: vi.fn((type?: string) => {
+			const message = messageStateHandler.getClineMessages().at(-1)
+			return message?.type === "ask" &&
+				!message.partial &&
+				message.taskId &&
+				message.askId &&
+				(!type || message.ask === type)
+				? { taskId: message.taskId, askId: message.askId }
+				: undefined
+		}),
+		handleWebviewAskResponse: vi.fn().mockResolvedValue(true),
 		abortTask: vi.fn().mockResolvedValue(undefined),
 	}
 }
@@ -108,6 +126,9 @@ function createController(task: ReturnType<typeof createTask>) {
 		getStateToPostToWebview: vi.fn().mockResolvedValue({ mode: "act" }),
 		initTask: vi.fn(async () => {
 			controller.task = task
+		}),
+		reinitExistingTaskFromId: vi.fn(async () => {
+			controller.replaceTask(task)
 		}),
 		cancelTask: vi.fn(async () => {
 			controller.task = undefined
@@ -146,6 +167,116 @@ describe("ClineAgent turn lifecycle", () => {
 
 	const promptContent = [{ type: "text" as const, text: "Continue the task" }]
 
+	it("waits for the loaded session's correlated resume ask before delivering its first prompt", async () => {
+		agent.sessions.get(sessionId)!.isLoadedFromHistory = true
+		task.taskId = sessionId
+		const settled = vi.fn()
+		const pending = agent.prompt({ sessionId, prompt: promptContent }).then((result) => {
+			settled()
+			return result
+		})
+		await vi.waitFor(() => expect(controller.reinitExistingTaskFromId).toHaveBeenCalledWith(sessionId))
+		expect(task.handleWebviewAskResponse).not.toHaveBeenCalled()
+		task.handleWebviewAskResponse.mockImplementation(async () => {
+			task.messageStateHandler.add({
+				ts: 2,
+				type: "ask",
+				ask: "completion_result",
+				text: "Done",
+				taskId: sessionId,
+			})
+			return true
+		})
+		task.messageStateHandler.add({
+			ts: 1,
+			type: "ask",
+			ask: "resume_task",
+			taskId: sessionId,
+			askId: "loaded-resume",
+		})
+		await expect(pending).resolves.toEqual({ stopReason: "end_turn" })
+		expect(task.handleWebviewAskResponse).toHaveBeenCalledExactlyOnceWith("messageResponse", "Continue the task", [], [], {
+			taskId: sessionId,
+			askId: "loaded-resume",
+		})
+		expect(settled).toHaveBeenCalledOnce()
+		expect(task.messageStateHandler.listenerCount("clineMessagesChanged")).toBe(0)
+	})
+
+	it("does not reuse a delayed permission for a different ask in the same task", async () => {
+		const oldPermission = deferred()
+		const newPermission = deferred()
+		const permissionHandler = vi
+			.fn()
+			.mockImplementationOnce(async () => {
+				await oldPermission.promise
+				return { outcome: { outcome: "selected", optionId: "allow_once" } }
+			})
+			.mockImplementationOnce(async () => {
+				await newPermission.promise
+				return { outcome: { outcome: "selected", optionId: "reject_once" } }
+			})
+		agent.setPermissionHandler(permissionHandler)
+		const pending = agent.prompt({ sessionId, prompt: promptContent })
+		await vi.waitFor(() => expect(task.messageStateHandler.listenerCount("clineMessagesChanged")).toBe(1))
+		task.messageStateHandler.add({
+			ts: 1,
+			type: "ask",
+			ask: "command",
+			text: "old command",
+		})
+		await vi.waitFor(() => expect(permissionHandler).toHaveBeenCalledTimes(1))
+		task.messageStateHandler.add({
+			ts: 2,
+			type: "ask",
+			ask: "command",
+			text: "new command",
+		})
+		oldPermission.resolve()
+		await vi.waitFor(() => expect(permissionHandler).toHaveBeenCalledTimes(2))
+		expect(task.handleWebviewAskResponse).not.toHaveBeenCalled()
+		newPermission.resolve()
+		await vi.waitFor(() =>
+			expect(task.handleWebviewAskResponse).toHaveBeenCalledExactlyOnceWith(
+				"noButtonClicked",
+				undefined,
+				undefined,
+				undefined,
+				{ taskId: "test-task", askId: "ask-2" },
+			),
+		)
+		await agent.cancel({ sessionId })
+		await expect(pending).resolves.toEqual({ stopReason: "cancelled" })
+	})
+
+	it("rejects a failed permission callback only for its original ask", async () => {
+		const permission = deferred()
+		agent.setPermissionHandler(async () => {
+			await permission.promise
+			throw new Error("Client closed")
+		})
+		const pending = agent.prompt({ sessionId, prompt: promptContent })
+		await vi.waitFor(() => expect(task.messageStateHandler.listenerCount("clineMessagesChanged")).toBe(1))
+		task.messageStateHandler.add({
+			ts: 1,
+			type: "ask",
+			ask: "command",
+			text: "command",
+		})
+		permission.resolve()
+		await vi.waitFor(() =>
+			expect(task.handleWebviewAskResponse).toHaveBeenCalledExactlyOnceWith(
+				"noButtonClicked",
+				undefined,
+				undefined,
+				undefined,
+				{ taskId: "test-task", askId: "ask-1" },
+			),
+		)
+		await agent.cancel({ sessionId })
+		await expect(pending).resolves.toEqual({ stopReason: "cancelled" })
+	})
+
 	it("delivers messages emitted before task initialization returns and settles the turn", async () => {
 		const chunks: string[] = []
 		agent.emitterForSession(sessionId).on("agent_message_chunk", (update) => {
@@ -166,17 +297,36 @@ describe("ClineAgent turn lifecycle", () => {
 	it("subscribes before answering an existing task so a synchronous continuation is not lost", async () => {
 		controller.initTask.mockImplementation(async () => {
 			controller.task = task
-			task.messageStateHandler.add({ ts: 1, type: "ask", ask: "followup", text: '{"question":"Continue?"}' })
+			task.messageStateHandler.add({
+				ts: 1,
+				type: "ask",
+				ask: "followup",
+				text: '{"question":"Continue?"}',
+			})
 		})
 		await expect(agent.prompt({ sessionId, prompt: promptContent })).resolves.toEqual({ stopReason: "end_turn" })
 		task.handleWebviewAskResponse.mockImplementation(async () => {
-			task.messageStateHandler.add({ ts: 2, type: "say", say: "completion_result", text: "Second turn" })
-			task.messageStateHandler.add({ ts: 3, type: "ask", ask: "completion_result", text: "" })
+			task.messageStateHandler.add({
+				ts: 2,
+				type: "say",
+				say: "completion_result",
+				text: "Second turn",
+			})
+			task.messageStateHandler.add({
+				ts: 3,
+				type: "ask",
+				ask: "completion_result",
+				text: "",
+			})
+			return true
 		})
 
 		await expect(agent.prompt({ sessionId, prompt: promptContent })).resolves.toEqual({ stopReason: "end_turn" })
 		expect(controller.initTask).toHaveBeenCalledTimes(1)
-		expect(task.handleWebviewAskResponse).toHaveBeenCalledWith("messageResponse", "Continue the task", [], [])
+		expect(task.handleWebviewAskResponse).toHaveBeenCalledWith("messageResponse", "Continue the task", [], [], {
+			taskId: "test-task",
+			askId: "ask-1",
+		})
 		expect(task.messageStateHandler.listenerCount("clineMessagesChanged")).toBe(0)
 	})
 
@@ -243,6 +393,7 @@ describe("ClineAgent turn lifecycle", () => {
 				ask: "completion_result",
 				text: "Recovered",
 			})
+			return true
 		})
 		await expect(agent.prompt({ sessionId, prompt: promptContent })).resolves.toEqual({ stopReason: "end_turn" })
 		expect(replacement.handleWebviewAskResponse).toHaveBeenCalledOnce()

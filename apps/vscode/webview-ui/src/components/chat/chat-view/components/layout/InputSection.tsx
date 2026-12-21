@@ -52,6 +52,11 @@ export const InputSection: React.FC<InputSectionProps> = ({
 				</div>
 			)}
 
+			{messageHandlers.responseError && (
+				<p className="px-3 text-error" role="alert">
+					{messageHandlers.responseError}
+				</p>
+			)}
 			<ChatTextArea
 				activeQuote={activeQuote}
 				inputValue={inputValue}

@@ -3,6 +3,7 @@ syntax = "proto3";
 package cline;
 
 import "cline/common.proto";
+import "cline/task.proto";
 
 option go_package = "github.com/cline/grpc-go/cline";
 option java_multiple_files = true;
@@ -11,8 +12,8 @@ option java_package = "bot.cline.proto";
 // SlashService provides methods for managing slash commands
 service SlashService {
   // Sends button click message
-  rpc reportBug(StringRequest) returns (Empty);
-  rpc condense(StringRequest) returns (Empty);
+  rpc reportBug(AskResponseRequest) returns (Empty);
+  rpc condense(AskResponseRequest) returns (Empty);
 
   // Get available slash commands for autocomplete (used by CLI)
   rpc getAvailableSlashCommands(EmptyRequest) returns (SlashCommandsResponse);

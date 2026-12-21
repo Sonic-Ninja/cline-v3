@@ -1,6 +1,6 @@
 # Legacy harness priority-fix validation
 
-Date: December 20, 2026. Branch: `fix/legacy-priority-bugs`, targeting `integration/legacy-harness`.
+Date: December 21, 2026. Branch: `fix/legacy-priority-bugs`, targeting `integration/legacy-harness`.
 
 ## Provenance and scope
 
@@ -22,7 +22,7 @@ npm run verify
 
 `setup` performs clean, lockfile-based installs for the extension, webview and CLI. `verify` generates protocol bindings, strictly typechecks source, runs the extension and CLI/SDK test suites, builds production bundles and SDK declarations, packages the VSIX, and tests a newly installed npm tarball in an independent consumer. CI captures setup and verification logs with pipefail enabled.
 
-## Final verification
+## Prior verification (before approval/E2E follow-up)
 
 | Check | Result |
 | --- | --- |
@@ -54,7 +54,7 @@ The streaming fixture exposed missing SDK ErrorService initialization and stale 
 
 ## Investigation outcomes and limits
 
-- **#7 remains open:** a delayed explicit approval for one task can be delivered to a different current task at the response-protocol boundary. Ordinary all-off MCP execution without approval was not reproduced. SDK-local generation guards do not fix the missing protocol identity. A retained characterization test records the known defect.
+- **#7 remains open for broader integration investigation:** the confirmed stale explicit-approval defect is fixed across the protocol and all three product adapters. Regressions reject missing, stale, duplicate and foreign identities with zero tool invocation. Ordinary all-off MCP execution without approval was not reproduced; live upstream-report-specific MCP scenarios remain separate from the confirmed fix.
 - **#8 remains open:** nested Git restoration failures now fail visibly and recovery attempts independent repositories. Permanent Git metadata deletion was not reproduced. Actual killed-process, Windows-locking and multi-host tests remain; concurrent checkpoint staging isolation is not established.
 - **#9 remains open:** failed/transformed rollback saves preserve recovery state; originally empty files can be restored. Ordinary Reject bypass was not reproduced. Actual VS Code UI, formatter/autosave extensions, dirty-buffer initial-save failures, notebooks and shutdown races remain to be tested.
 
@@ -65,3 +65,7 @@ Provider adapter regressions use mocks; installed HTTP tests exercise OpenAI-com
 The legacy SDK still advertises `loadSession: false` and does not implement session-scoped MCP configuration passed to `newSession`; the CLI's persisted history and MCP settings are tested separately. Arbitrary external settings editors do not participate in application locks, so a final compare/rename race remains possible. Power-loss durability has not been simulated.
 
 GitHub CI status belongs to the pull request checks. A local pass is not a claim that every inherited upstream workflow or native platform check has passed.
+
+## Approval/E2E follow-up verification
+
+The December 21 follow-up binds approvals to a unique task/ask identity, preserves drafts on rejected responses, updates public API callers, and repairs the cross-platform E2E setup. Prior totals above describe the earlier commit, not this follow-up. Focused checks pass: 84 core correlation tests, 21 extension response-consumer tests, 21 SDK lifecycle tests, 39 CLI adapter tests, and 8 E2E setup tests. The full webview suite passes all 177 tests across 19 files and is now part of the combined CI gate. Final combined and three-platform checks must pass for this commit before merging PR #10 into `integration/legacy-harness`. Production/main and original release-reference branches are outside this merge.

@@ -1,9 +1,10 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
-import { EmptyRequest, StringRequest } from "@shared/proto/cline/common"
-import { AskResponseRequest, NewTaskRequest } from "@shared/proto/cline/task"
-import { useCallback, useRef } from "react"
+import { EmptyRequest } from "@shared/proto/cline/common"
+import { NewTaskRequest } from "@shared/proto/cline/task"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { SlashServiceClient, TaskServiceClient } from "@/services/grpc-client"
+import { type AskResponsePayload, type AskResponseSender, captureAskIdentity, sendAskResponse } from "@/utils/askResponse"
 import type { ButtonActionType } from "../shared/buttonConfig"
 import type { ChatState, MessageHandlers } from "../types/chatTypes"
 
@@ -25,115 +26,115 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 		lastMessage,
 	} = chatState
 	const cancelInFlightRef = useRef(false)
+	const [responseError, setResponseError] = useState<string>()
+	const identity = captureAskIdentity(lastMessage)
+	useEffect(() => setResponseError(undefined), [identity?.taskId, identity?.askId])
+	const sendResponse = useCallback(
+		async (payload: AskResponsePayload, send?: AskResponseSender) => {
+			try {
+				await sendAskResponse(identity, payload, send)
+				setResponseError(undefined)
+			} catch (error) {
+				setResponseError((error as Error).message)
+				throw error
+			}
+		},
+		[identity?.taskId, identity?.askId],
+	)
 
 	// Handle sending a message
 	const handleSendMessage = useCallback(
 		async (text: string, images: string[], files: string[]) => {
-			let messageToSend = text.trim()
-			const hasContent = messageToSend || images.length > 0 || files.length > 0
+			try {
+				let messageToSend = text.trim()
+				const hasContent = messageToSend || images.length > 0 || files.length > 0
 
-			// Prepend the active quote if it exists
-			if (activeQuote && hasContent) {
-				const prefix = "[context] \n> "
-				const formattedQuote = activeQuote
-				const suffix = "\n[/context] \n\n"
-				messageToSend = `${prefix} ${formattedQuote} ${suffix} ${messageToSend}`
-			}
+				// Prepend the active quote if it exists
+				if (activeQuote && hasContent) {
+					const prefix = "[context] \n> "
+					const formattedQuote = activeQuote
+					const suffix = "\n[/context] \n\n"
+					messageToSend = `${prefix} ${formattedQuote} ${suffix} ${messageToSend}`
+				}
 
-			if (hasContent) {
-				console.log("[ChatView] handleSendMessage - Sending message:", messageToSend)
-				let messageSent = false
+				if (hasContent) {
+					console.log("[ChatView] handleSendMessage - Sending message:", messageToSend)
+					let messageSent = false
 
-				if (messages.length === 0) {
-					await TaskServiceClient.newTask(
-						NewTaskRequest.create({
-							text: messageToSend,
-							images,
-							files,
-						}),
-					)
-					messageSent = true
-				} else if (clineAsk) {
-					// For resume_task and resume_completed_task, use yesButtonClicked to match Resume button behavior
-					// This ensures Enter key and Resume button work identically
-					if (clineAsk === "resume_task" || clineAsk === "resume_completed_task") {
-						await TaskServiceClient.askResponse(
-							AskResponseRequest.create({
+					if (messages.length === 0) {
+						await TaskServiceClient.newTask(
+							NewTaskRequest.create({
+								text: messageToSend,
+								images,
+								files,
+							}),
+						)
+						messageSent = true
+					} else if (clineAsk) {
+						// For resume_task and resume_completed_task, use yesButtonClicked to match Resume button behavior
+						// This ensures Enter key and Resume button work identically
+						if (clineAsk === "resume_task" || clineAsk === "resume_completed_task") {
+							await sendResponse({
 								responseType: "yesButtonClicked",
 								text: messageToSend,
 								images,
 								files,
-							}),
-						)
-						messageSent = true
-					} else {
-						// All other ask types use messageResponse
-						switch (clineAsk) {
-							case "followup":
-							case "plan_mode_respond":
-							case "tool":
-							case "browser_action_launch":
-							case "command":
-							case "command_output":
-							case "use_mcp_server":
-							case "use_subagents":
-							case "completion_result":
-							case "mistake_limit_reached":
-							case "api_req_failed":
-							case "new_task":
-							case "condense":
-							case "report_bug":
-								await TaskServiceClient.askResponse(
-									AskResponseRequest.create({
+							})
+							messageSent = true
+						} else {
+							// All other ask types use messageResponse
+							switch (clineAsk) {
+								case "followup":
+								case "plan_mode_respond":
+								case "tool":
+								case "browser_action_launch":
+								case "command":
+								case "command_output":
+								case "use_mcp_server":
+								case "use_subagents":
+								case "completion_result":
+								case "mistake_limit_reached":
+								case "api_req_failed":
+								case "new_task":
+								case "condense":
+								case "report_bug":
+									await sendResponse({
 										responseType: "messageResponse",
 										text: messageToSend,
 										images,
 										files,
-									}),
-								)
-								messageSent = true
-								break
+									})
+									messageSent = true
+									break
+							}
+						}
+					} else if (messages.length > 0) {
+						// Keep the draft when there is no complete displayed request to answer.
+						await sendResponse({ responseType: "messageResponse", text: messageToSend, images, files })
+					}
+
+					// Only clear input and disable UI if message was actually sent
+					if (messageSent) {
+						setInputValue("")
+						setActiveQuote(null)
+						setSendingDisabled(true)
+						setSelectedImages([])
+						setSelectedFiles([])
+						setEnableButtons(false)
+
+						// Reset auto-scroll
+						if ("disableAutoScrollRef" in chatState) {
+							;(chatState as any).disableAutoScrollRef.current = false
 						}
 					}
-				} else if (messages.length > 0) {
-					// No clineAsk set - check if task is actively running
-					// If so, allow interrupting it with feedback
-					const lastMessage = messages[messages.length - 1]
-					const isTaskRunning =
-						lastMessage.partial === true || (lastMessage.type === "say" && lastMessage.say === "api_req_started")
-
-					if (isTaskRunning) {
-						// Task is running - send message as interruption/feedback
-						await TaskServiceClient.askResponse(
-							AskResponseRequest.create({
-								responseType: "messageResponse",
-								text: messageToSend,
-								images,
-								files,
-							}),
-						)
-						messageSent = true
-					}
 				}
-
-				// Only clear input and disable UI if message was actually sent
-				if (messageSent) {
-					setInputValue("")
-					setActiveQuote(null)
-					setSendingDisabled(true)
-					setSelectedImages([])
-					setSelectedFiles([])
-					setEnableButtons(false)
-
-					// Reset auto-scroll
-					if ("disableAutoScrollRef" in chatState) {
-						;(chatState as any).disableAutoScrollRef.current = false
-					}
-				}
+			} catch (error) {
+				setResponseError((error as Error).message)
 			}
 		},
 		[
 			messages.length,
+			sendResponse,
 			clineAsk,
 			activeQuote,
 			setInputValue,
@@ -169,69 +170,55 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 			switch (actionType) {
 				case "retry":
 					// For API retry (api_req_failed), always send simple approval without content
-					await TaskServiceClient.askResponse(
-						AskResponseRequest.create({
-							responseType: "yesButtonClicked",
-						}),
-					)
+					await sendResponse({
+						responseType: "yesButtonClicked",
+					})
 					clearInputState()
 					break
 				case "approve":
 					if (hasContent) {
-						await TaskServiceClient.askResponse(
-							AskResponseRequest.create({
-								responseType: "yesButtonClicked",
-								text: trimmedInput,
-								images: images,
-								files: files,
-							}),
-						)
+						await sendResponse({
+							responseType: "yesButtonClicked",
+							text: trimmedInput,
+							images: images,
+							files: files,
+						})
 					} else {
-						await TaskServiceClient.askResponse(
-							AskResponseRequest.create({
-								responseType: "yesButtonClicked",
-							}),
-						)
+						await sendResponse({
+							responseType: "yesButtonClicked",
+						})
 					}
 					clearInputState()
 					break
 
 				case "reject":
 					if (hasContent) {
-						await TaskServiceClient.askResponse(
-							AskResponseRequest.create({
-								responseType: "noButtonClicked",
-								text: trimmedInput,
-								images: images,
-								files: files,
-							}),
-						)
+						await sendResponse({
+							responseType: "noButtonClicked",
+							text: trimmedInput,
+							images: images,
+							files: files,
+						})
 					} else {
-						await TaskServiceClient.askResponse(
-							AskResponseRequest.create({
-								responseType: "noButtonClicked",
-							}),
-						)
+						await sendResponse({
+							responseType: "noButtonClicked",
+						})
 					}
 					clearInputState()
 					break
 
 				case "proceed":
 					if (hasContent) {
-						await TaskServiceClient.askResponse(
-							AskResponseRequest.create({
-								responseType: "yesButtonClicked",
-								text: trimmedInput,
-								images: images,
-								files: files,
-							}),
-						)
+						await sendResponse({
+							responseType: "yesButtonClicked",
+							text: trimmedInput,
+							images: images,
+							files: files,
+						})
 					} else {
-						await TaskServiceClient.askResponse(
-							AskResponseRequest.create({
-								responseType: "yesButtonClicked",
-							}),
-						)
+						await sendResponse({
+							responseType: "yesButtonClicked",
+						})
 					}
 					clearInputState()
 					break
@@ -276,13 +263,13 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 				case "utility":
 					switch (clineAsk) {
 						case "condense":
-							await SlashServiceClient.condense(StringRequest.create({ value: lastMessage?.text })).catch((err) =>
-								console.error(err),
+							await sendResponse({ responseType: "yesButtonClicked" }, (request) =>
+								SlashServiceClient.condense(request),
 							)
 							break
 						case "report_bug":
-							await SlashServiceClient.reportBug(StringRequest.create({ value: lastMessage?.text })).catch((err) =>
-								console.error(err),
+							await sendResponse({ responseType: "yesButtonClicked" }, (request) =>
+								SlashServiceClient.reportBug(request),
 							)
 							break
 					}
@@ -295,6 +282,7 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 		},
 		[
 			clineAsk,
+			sendResponse,
 			lastMessage,
 			messages,
 			clearInputState,
@@ -313,6 +301,7 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 	}, [startNewTask])
 
 	return {
+		responseError,
 		handleSendMessage,
 		executeButtonAction,
 		handleTaskCloseButtonClick,

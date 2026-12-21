@@ -1,48 +1,71 @@
 # Cline API
 
-The Cline extension exposes an API that can be used by other extensions. To use this API in your extension:
+The Cline extension exposes an API for other extensions. To use it:
 
-1. Copy `src/extension-api/cline.d.ts` to your extension's source directory.
+1. Copy `src/exports/cline.d.ts` to your extension's source directory.
 2. Include `cline.d.ts` in your extension's compilation.
-3. Get access to the API with the following code:
+3. Get access to the API:
 
     ```ts
-    const clineExtension = vscode.extensions.getExtension<ClineAPI>("sonic-ninja.cline-legacy")
+    import type { ClineAPI } from "./cline"
 
+    const clineExtension = vscode.extensions.getExtension<ClineAPI>("sonic-ninja.cline-legacy")
     if (!clineExtension?.isActive) {
-    	throw new Error("Cline extension is not activated")
+        throw new Error("Cline extension is not activated")
     }
 
     const cline = clineExtension.exports
-
-    if (cline) {
-    	// Now you can use the API
-
-    	// Start a new task with an initial message
-    	await cline.startNewTask("Hello, Cline! Let's make a new project...")
-
-    	// Start a new task with an initial message and images
-    	await cline.startNewTask("Use this design language", ["data:image/webp;base64,..."])
-
-    	// Send a message to the current task
-    	await cline.sendMessage("Can you fix the @problems?")
-
-    	// Simulate pressing the primary button in the chat interface (e.g. 'Save' or 'Proceed While Running')
-    	await cline.pressPrimaryButton()
-
-    	// Simulate pressing the secondary button in the chat interface (e.g. 'Reject')
-    	await cline.pressSecondaryButton()
-    } else {
-    	console.error("Cline API is not available")
+    if (!cline) {
+        throw new Error("Cline API is not available")
     }
     ```
 
-    **Note:** To ensure that the `sonic-ninja.cline-legacy` extension is activated before your extension, add it to the `extensionDependencies` in your `package.json`:
+To start a new task, provide an initial message and optional images:
 
-    ```json
-    "extensionDependencies": [
-        "sonic-ninja.cline-legacy"
-    ]
-    ```
+```ts
+await cline.startNewTask("Use this design language", ["data:image/webp;base64,..."])
+```
 
-For detailed information on the available methods and their usage, refer to the `cline.d.ts` file.
+Responses to an existing question require its captured task and ask identity. Capture the identity when presenting the question, before awaiting a user decision, and send exactly one response with that identity. This example responds to the question already displayed in Cline:
+
+```ts
+async function respondToDisplayedQuestion(cline: ClineAPI): Promise<void> {
+    const identity = cline.getPendingAskIdentity()
+    if (!identity) {
+        throw new Error("Cline has no pending question to answer")
+    }
+
+    const choice = await vscode.window.showQuickPick(["Approve", "Reject", "Send feedback"], {
+        placeHolder: "Respond to the question currently displayed in Cline",
+    })
+
+    switch (choice) {
+        case "Approve":
+            await cline.pressPrimaryButton(identity)
+            break
+        case "Reject":
+            await cline.pressSecondaryButton(identity)
+            break
+        case "Send feedback": {
+            const message = await vscode.window.showInputBox({ prompt: "Feedback for the displayed question" })
+            if (message !== undefined) {
+                await cline.sendMessage(message, [], identity)
+            }
+            break
+        }
+        // Dismissing the picker sends no response.
+    }
+}
+```
+
+Missing, stale, or already-used identities are rejected. If the task or question changes while the user is deciding, handle the rejected promise by showing the current question and obtaining a new decision. Do not acquire a newer identity and retry an earlier approval or message.
+
+To activate Cline before your extension, add it to `extensionDependencies` in your `package.json`:
+
+```json
+"extensionDependencies": [
+    "sonic-ninja.cline-legacy"
+]
+```
+
+Refer to `cline.d.ts` for the method signatures.

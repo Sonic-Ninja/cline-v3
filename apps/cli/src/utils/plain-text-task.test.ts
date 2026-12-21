@@ -35,14 +35,13 @@ describe("headless task lifecycle", () => {
 		const task = {
 			taskId: "saved-task",
 			taskState: { consecutiveMistakeCount: 0 },
-			handleWebviewAskResponse: vi.fn().mockResolvedValue(undefined),
+			handleWebviewAskResponse: vi.fn().mockResolvedValue(true),
+			getPendingAskIdentity: vi.fn().mockReturnValue({ taskId: "saved-task", askId: "resume-ask" }),
 		}
 		return {
 			task,
 			stateManager: {
-				getGlobalSettingsKey: vi.fn((key: string): boolean | number =>
-					key === "maxConsecutiveMistakes" ? 3 : false,
-				),
+				getGlobalSettingsKey: vi.fn((key: string): boolean | number => (key === "maxConsecutiveMistakes" ? 3 : false)),
 			},
 			initTask: vi.fn().mockResolvedValue(undefined),
 		}
@@ -53,15 +52,20 @@ describe("headless task lifecycle", () => {
 		clock = Date.now() + 1_000
 		stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true)
 		stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true)
-		mocks.subscribeToState.mockImplementation(
-			async (_controller, _request, callback) => {
-				sendState = (messages) =>
-					callback({ stateJson: JSON.stringify({ clineMessages: messages }) })
-				await sendState([])
-			},
-		)
+		mocks.subscribeToState.mockImplementation(async (_controller, _request, callback) => {
+			sendState = (messages) => callback({ stateJson: JSON.stringify({ clineMessages: messages }) })
+			await sendState([])
+		})
 		mocks.showTaskWithId.mockImplementation(async () => {
-			await sendState([{ ts: ++clock, type: "ask", ask: "resume_task" }])
+			await sendState([
+				{
+					ts: ++clock,
+					type: "ask",
+					ask: "resume_task",
+					taskId: "saved-task",
+					askId: "resume-ask",
+				},
+			])
 		})
 	})
 
@@ -84,6 +88,7 @@ describe("headless task lifecycle", () => {
 		]
 		controller.task.handleWebviewAskResponse.mockImplementation(async () => {
 			await sendState([...history, ...complete()])
+			return true
 		})
 
 		const result = await runPlainTextTask({
@@ -133,7 +138,13 @@ describe("headless task lifecycle", () => {
 			},
 			{ ts: ++clock, type: "say", say: "error", text: "Old tool failure" },
 			...complete("Old result"),
-			{ ts: ++clock, type: "ask", ask: "resume_completed_task" },
+			{
+				ts: ++clock,
+				type: "ask",
+				ask: "resume_completed_task",
+				taskId: "saved-task",
+				askId: "resume-ask",
+			},
 		]
 		mocks.showTaskWithId.mockImplementation(async () => {
 			await sendState(history)
@@ -141,6 +152,7 @@ describe("headless task lifecycle", () => {
 		})
 		controller.task.handleWebviewAskResponse.mockImplementation(async () => {
 			await sendState([...history, ...complete()])
+			return true
 		})
 
 		await expect(
@@ -152,9 +164,154 @@ describe("headless task lifecycle", () => {
 		).resolves.toBe(true)
 		expect(stdout).toHaveBeenCalledExactlyOnceWith("Current result\n")
 		expect(stderr.mock.calls.flat().join("")).not.toMatch(/Old/)
-		expect(
-			controller.task.handleWebviewAskResponse,
-		).toHaveBeenCalledExactlyOnceWith("messageResponse", "Continue")
+		expect(controller.task.handleWebviewAskResponse).toHaveBeenCalledExactlyOnceWith(
+			"messageResponse",
+			"Continue",
+			undefined,
+			undefined,
+			{ taskId: "saved-task", askId: "resume-ask" },
+		)
+	})
+
+	it("waits for a correlated complete resume ask for the requested task", async () => {
+		const controller = createController()
+		mocks.showTaskWithId.mockResolvedValueOnce(undefined)
+		controller.task.handleWebviewAskResponse.mockImplementation(async () => {
+			await sendState(complete())
+			return true
+		})
+		const pending = runPlainTextTask({
+			controller: controller as unknown as Controller,
+			taskId: "saved-task",
+			prompt: "Continue",
+		})
+		await vi.waitFor(() => expect(mocks.showTaskWithId).toHaveBeenCalled())
+		for (const ask of [
+			{ ask: "resume_task" },
+			{ ask: "resume_task", taskId: "other-task", askId: "other-ask" },
+			{
+				ask: "resume_task",
+				taskId: "saved-task",
+				askId: "partial-ask",
+				partial: true,
+			},
+			{ ask: "tool", taskId: "saved-task", askId: "tool-ask" },
+		] as const) {
+			await sendState([{ ts: ++clock, type: "ask", ...ask }])
+			expect(controller.task.handleWebviewAskResponse).not.toHaveBeenCalled()
+		}
+		controller.task.getPendingAskIdentity.mockReturnValue({ taskId: "saved-task", askId: "ready-ask" })
+		await sendState([
+			{
+				ts: ++clock,
+				type: "ask",
+				ask: "resume_task",
+				taskId: "saved-task",
+				askId: "ready-ask",
+			},
+		])
+		await expect(pending).resolves.toBe(true)
+		expect(controller.task.handleWebviewAskResponse).toHaveBeenCalledExactlyOnceWith(
+			"messageResponse",
+			"Continue",
+			undefined,
+			undefined,
+			{ taskId: "saved-task", askId: "ready-ask" },
+		)
+	})
+
+	it("ignores persisted resume identities until a fresh pending resume is published", async () => {
+		const controller = createController()
+		controller.task.getPendingAskIdentity.mockReturnValue(undefined)
+		mocks.showTaskWithId.mockResolvedValueOnce(undefined)
+		controller.task.handleWebviewAskResponse.mockImplementation(async () => {
+			await sendState(complete())
+			return true
+		})
+		const pending = runPlainTextTask({ controller: controller as unknown as Controller, taskId: "saved-task", prompt: "Continue" })
+		await vi.waitFor(() => expect(mocks.showTaskWithId).toHaveBeenCalled())
+		const history: ClineMessage = { ts: ++clock, type: "ask", ask: "resume_task", taskId: "saved-task", askId: "persisted-ask" }
+		await sendState([history])
+		expect(controller.task.handleWebviewAskResponse).not.toHaveBeenCalled()
+		controller.task.getPendingAskIdentity.mockReturnValue({ taskId: "saved-task", askId: "fresh-ask" })
+		await sendState([history])
+		expect(controller.task.handleWebviewAskResponse).not.toHaveBeenCalled()
+		await sendState([{ ...history, ts: ++clock, askId: "fresh-ask" }])
+		await expect(pending).resolves.toBe(true)
+		expect(controller.task.handleWebviewAskResponse).toHaveBeenCalledExactlyOnceWith(
+			"messageResponse", "Continue", undefined, undefined, { taskId: "saved-task", askId: "fresh-ask" },
+		)
+	})
+
+	it("does not route a captured resume response to a replacement Task with the same ID", async () => {
+		const controller = createController()
+		const original = controller.task
+		const replacement = createController().task
+		mocks.showTaskWithId.mockImplementationOnce(async () => {
+			original.getPendingAskIdentity.mockReturnValue({ taskId: "saved-task", askId: "original-ask" })
+			await sendState([
+				{
+					ts: ++clock,
+					type: "ask",
+					ask: "resume_task",
+					taskId: "saved-task",
+					askId: "original-ask",
+				},
+			])
+			controller.task = replacement
+		})
+		await expect(
+			runPlainTextTask({
+				controller: controller as unknown as Controller,
+				taskId: "saved-task",
+				prompt: "Continue",
+			}),
+		).resolves.toBe(false)
+		expect(original.handleWebviewAskResponse).not.toHaveBeenCalled()
+		expect(replacement.handleWebviewAskResponse).not.toHaveBeenCalled()
+		expect(stderr).toHaveBeenCalledWith("Error: Task changed before its resume request was answered\n")
+	})
+
+	it("fails a stale resume token without retargeting a newer ask on the same Task", async () => {
+		const controller = createController()
+		controller.task.handleWebviewAskResponse.mockResolvedValueOnce(false)
+		mocks.showTaskWithId.mockImplementationOnce(async () => {
+			controller.task.getPendingAskIdentity.mockReturnValue({ taskId: "saved-task", askId: "expired-ask" })
+			await sendState([
+				{
+					ts: ++clock,
+					type: "ask",
+					ask: "resume_task",
+					taskId: "saved-task",
+					askId: "expired-ask",
+				},
+			])
+			controller.task.getPendingAskIdentity.mockReturnValue({ taskId: "saved-task", askId: "new-ask" })
+			await sendState([
+				{
+					ts: ++clock,
+					type: "ask",
+					ask: "resume_task",
+					taskId: "saved-task",
+					askId: "new-ask",
+				},
+			])
+		})
+		await expect(
+			runPlainTextTask({
+				controller: controller as unknown as Controller,
+				taskId: "saved-task",
+				prompt: "Continue",
+			}),
+		).resolves.toBe(false)
+		expect(controller.task.handleWebviewAskResponse).toHaveBeenCalledExactlyOnceWith(
+			"messageResponse",
+			"Continue",
+			undefined,
+			undefined,
+			{ taskId: "saved-task", askId: "expired-ask" },
+		)
+		expect(stderr).toHaveBeenCalledWith("Error: Task resume request expired\n")
 	})
 
 	it("waits for the final ask, prints the actual completion once, and clears its explicit timeout", async () => {
@@ -176,10 +333,7 @@ describe("headless task lifecycle", () => {
 		expect(finished).toBe(false)
 		await sendState(messages)
 		await expect(pending).resolves.toBe(true)
-		await sendState([
-			...messages,
-			{ ts: ++clock, type: "ask", ask: "api_req_failed", text: "Late failure" },
-		])
+		await sendState([...messages, { ts: ++clock, type: "ask", ask: "api_req_failed", text: "Late failure" }])
 		expect(stdout).toHaveBeenCalledExactlyOnceWith("Current result\n")
 		expect(mocks.cancelRequest).toHaveBeenCalledOnce()
 		expect(vi.getTimerCount()).toBe(0)
@@ -230,15 +384,18 @@ describe("headless task lifecycle", () => {
 			say: "error_retry",
 			text: JSON.stringify({ failed: true, errorMessage: "Retries exhausted" }),
 		},
-		{ type: "ask", ask: "resume_task", text: "" },
+		{
+			type: "ask",
+			ask: "resume_task",
+			taskId: "saved-task",
+			askId: "resume-ask",
+			text: "",
+		},
 	] as const)("returns failure for a current terminal event: $ask $say", async (event) => {
 		vi.useFakeTimers()
 		const controller = createController()
 		controller.initTask.mockImplementation(async () => {
-			await sendState([
-				{ ...event, ts: ++clock },
-				...complete("Must not succeed"),
-			])
+			await sendState([{ ...event, ts: ++clock }, ...complete("Must not succeed")])
 		})
 		await expect(
 			runPlainTextTask({
@@ -307,15 +464,37 @@ describe("headless task lifecycle", () => {
 
 	it("keeps the provider diagnostic when an interrupted stream cannot retry", async () => {
 		const controller = createController()
-		const request: ClineMessage = { ts: ++clock, type: "say", say: "api_req_started", text: "{}" }
+		const request: ClineMessage = {
+			ts: ++clock,
+			type: "say",
+			say: "api_req_started",
+			text: "{}",
+		}
 		controller.initTask.mockImplementation(async () => {
 			await sendState([request])
 			await sendState([
-				{ ...request, text: JSON.stringify({ cancelReason: "streaming_failed", streamingFailedMessage: "Stream idle timeout: provider stopped sending data" }) },
-				{ ts: ++clock, type: "ask", ask: "resume_task" },
+				{
+					...request,
+					text: JSON.stringify({
+						cancelReason: "streaming_failed",
+						streamingFailedMessage: "Stream idle timeout: provider stopped sending data",
+					}),
+				},
+				{
+					ts: ++clock,
+					type: "ask",
+					ask: "resume_task",
+					taskId: "saved-task",
+					askId: "resume-ask",
+				},
 			])
 		})
-		await expect(runPlainTextTask({ controller: controller as unknown as Controller, prompt: "Finish" })).resolves.toBe(false)
+		await expect(
+			runPlainTextTask({
+				controller: controller as unknown as Controller,
+				prompt: "Finish",
+			}),
+		).resolves.toBe(false)
 		expect(stderr).toHaveBeenCalledWith("Error: Stream idle timeout: provider stopped sending data\n")
 		expect(stdout).not.toHaveBeenCalled()
 	})
@@ -346,13 +525,15 @@ describe("headless task lifecycle", () => {
 			await sendState(history)
 			await sendState([
 				...history,
-				{ ts: ++clock, type: "ask", ask: "resume_task" },
+				{
+					ts: ++clock,
+					type: "ask",
+					ask: "resume_task",
+					taskId: "saved-task",
+					askId: "resume-ask",
+				},
 			])
-			await sendState([
-				...history,
-				{ ts: ++clock, type: "say", say: "api_req_started", text: "{}" },
-				...complete(),
-			])
+			await sendState([...history, { ts: ++clock, type: "say", say: "api_req_started", text: "{}" }, ...complete()])
 		})
 		await expect(
 			runPlainTextTask({
@@ -364,9 +545,7 @@ describe("headless task lifecycle", () => {
 
 	it("reports subscription startup failure and releases the subscription", async () => {
 		const controller = createController()
-		mocks.subscribeToState.mockRejectedValueOnce(
-			new Error("Cannot read state"),
-		)
+		mocks.subscribeToState.mockRejectedValueOnce(new Error("Cannot read state"))
 		await expect(
 			runPlainTextTask({
 				controller: controller as unknown as Controller,
@@ -374,18 +553,14 @@ describe("headless task lifecycle", () => {
 				jsonOutput: true,
 			}),
 		).resolves.toBe(false)
-		expect(stdout).toHaveBeenCalledExactlyOnceWith(
-			'{"type":"error","message":"Cannot read state"}\n',
-		)
+		expect(stdout).toHaveBeenCalledExactlyOnceWith('{"type":"error","message":"Cannot read state"}\n')
 		expect(controller.initTask).not.toHaveBeenCalled()
 		expect(mocks.cancelRequest).toHaveBeenCalledOnce()
 	})
 
 	it("reports unrecoverable task startup failure without printing a completion", async () => {
 		const controller = createController()
-		controller.initTask.mockRejectedValueOnce(
-			new Error("Cannot initialize task"),
-		)
+		controller.initTask.mockRejectedValueOnce(new Error("Cannot initialize task"))
 		await expect(
 			runPlainTextTask({
 				controller: controller as unknown as Controller,
@@ -408,7 +583,15 @@ describe("headless task lifecycle", () => {
 		})
 		await vi.advanceTimersByTimeAsync(1_000)
 		await expect(pending).resolves.toBe(false)
-		await sendState([{ ts: ++clock, type: "ask", ask: "resume_task" }])
+		await sendState([
+			{
+				ts: ++clock,
+				type: "ask",
+				ask: "resume_task",
+				taskId: "saved-task",
+				askId: "resume-ask",
+			},
+		])
 		expect(controller.task.handleWebviewAskResponse).not.toHaveBeenCalled()
 		expect(stdout).not.toHaveBeenCalled()
 		expect(stderr).toHaveBeenCalledWith("Error: Timeout\n")
@@ -432,9 +615,7 @@ describe("emitTaskStartedMessage", () => {
 
 		emitTaskStartedMessage("task-123", true)
 
-		expect(stdoutWriteSpy).toHaveBeenCalledWith(
-			'{"type":"task_started","taskId":"task-123"}\n',
-		)
+		expect(stdoutWriteSpy).toHaveBeenCalledWith('{"type":"task_started","taskId":"task-123"}\n')
 		expect(stderrWriteSpy).not.toHaveBeenCalled()
 	})
 

@@ -18,7 +18,7 @@ permissions:
 
 jobs:
     detect-changes:
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
         name: Detect Changes
         outputs:
             e2e: ${{ steps.force.outputs.run_all == 'true' || steps.filter.outputs.e2e == 'true' }}
@@ -59,13 +59,13 @@ jobs:
     matrix_prep:
         needs: detect-changes
         if: needs.detect-changes.outputs.e2e == 'true'
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
         outputs:
             matrix: ${{ steps.set-matrix.outputs.matrix }}
         steps:
             - id: set-matrix
               run: |
-                  echo 'matrix=[{"runner":"ubuntu"},{"runner":"windows"},{"runner":"macos"}]' >> $GITHUB_OUTPUT
+                  echo 'matrix=[{"runner":"ubuntu","image":"ubuntu-24.04"},{"runner":"windows","image":"windows-2025"},{"runner":"macos","image":"macos-15"}]' >> $GITHUB_OUTPUT
 
     e2e:
         needs: [detect-changes, matrix_prep]
@@ -74,7 +74,7 @@ jobs:
             fail-fast: false
             matrix:
                 include: ${{ fromJson(needs.matrix_prep.outputs.matrix) }}
-        runs-on: ${{ matrix.runner }}-latest
+        runs-on: ${{ matrix.image }}
         timeout-minutes: 20
         permissions:
             id-token: write
@@ -95,7 +95,7 @@ jobs:
               id: root-cache
               with:
                   path: apps/vscode/node_modules
-                  key: ${{ runner.os }}-npm-${{ hashFiles('apps/vscode/package-lock.json') }}
+                  key: ${{ matrix.image }}-${{ runner.arch }}-node22-npm-${{ hashFiles('apps/vscode/package-lock.json') }}
 
             # Cache webview-ui dependencies - only reuse if package-lock.json exactly matches
             - name: Cache webview-ui dependencies
@@ -103,7 +103,7 @@ jobs:
               id: webview-cache
               with:
                   path: apps/vscode/webview-ui/node_modules
-                  key: ${{ runner.os }}-npm-webview-${{ hashFiles('apps/vscode/webview-ui/package-lock.json') }}
+                  key: ${{ matrix.image }}-${{ runner.arch }}-node22-npm-webview-${{ hashFiles('apps/vscode/webview-ui/package-lock.json') }}
 
             # Cache VS Code installation
             - name: Cache VS Code
@@ -111,9 +111,7 @@ jobs:
               id: vscode-cache
               with:
                   path: apps/vscode/.vscode-test
-                  key: vscode-${{ runner.os }}-stable-${{ hashFiles('apps/vscode/.vscode-test.mjs', 'apps/vscode/package.json') }}
-                  restore-keys: |
-                      vscode-${{ runner.os }}-stable-
+                  key: vscode-${{ matrix.image }}-${{ runner.arch }}-${{ hashFiles('apps/vscode/src/test/e2e/utils/runtime.mjs', 'apps/vscode/package-lock.json') }}
 
             # Cache Playwright browsers
             - name: Cache Playwright browsers
@@ -124,9 +122,7 @@ jobs:
                       ~/.cache/ms-playwright
                       ~/Library/Caches/ms-playwright
                       ~/AppData/Local/ms-playwright
-                  key: playwright-browsers-${{ runner.os }}-${{ hashFiles('apps/vscode/package-lock.json') }}
-                  restore-keys: |
-                      playwright-browsers-${{ runner.os }}-
+                  key: playwright-browsers-${{ matrix.image }}-${{ runner.arch }}-${{ hashFiles('apps/vscode/package-lock.json') }}
 
             - name: Install extension dependencies
               working-directory: ${{ github.workspace }}
@@ -138,8 +134,8 @@ jobs:
               working-directory: ${{ github.workspace }}
               run: npm --prefix apps/vscode/webview-ui ci
 
-            - name: Install vsce
-              run: npm install -g @vscode/vsce
+            - name: Test E2E setup utilities
+              run: node --test src/test/e2e/utils/runtime.test.mjs
 
             - name: Install xvfb on Linux
               if: matrix.runner == 'ubuntu'
@@ -159,4 +155,4 @@ jobs:
               with:
                   name: playwright-recordings-${{ matrix.runner }}
                   path: |
-                      test-results/playwright/
+                      apps/vscode/test-results/

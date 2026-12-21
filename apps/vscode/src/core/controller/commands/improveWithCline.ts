@@ -19,6 +19,9 @@ export async function improveWithCline(
 		})
 		return {}
 	}
+	// Bind notebook feedback before resolving file mentions or diagnostics.
+	const task = controller.task
+	const identity = task?.getPendingAskIdentity()
 	const filePath = request.filePath || ""
 	const fileMention = await getFileMentionFromPath(filePath)
 	const hasSelectedText = request.selectedText?.trim()
@@ -34,9 +37,11 @@ export async function improveWithCline(
 	}
 
 	// Send: notebooks go to existing task if available, non-notebooks always create new task
-	if (notebookContext && controller.task) {
-		await controller.task.handleWebviewAskResponse("messageResponse", prompt)
-	} else {
+	if (notebookContext && task) {
+		if (controller.task === task) {
+			await task.handleWebviewAskResponse("messageResponse", prompt, undefined, undefined, identity)
+		}
+	} else if (!notebookContext || !controller.task) {
 		await controller.initTask(prompt)
 	}
 
