@@ -177,20 +177,12 @@ const buildEnvVars: Record<string, string> = {
 	"process.env.IS_CLI": JSON.stringify("true"),
 }
 
-const buildTimeEnvs = [
-	"TELEMETRY_SERVICE_API_KEY",
-	"ERROR_SERVICE_API_KEY",
-	"ENABLE_ERROR_AUTOCAPTURE",
-	"POSTHOG_TELEMETRY_ENABLED",
-	"OTEL_TELEMETRY_ENABLED",
-	"OTEL_LOGS_EXPORTER",
-	"OTEL_METRICS_EXPORTER",
-	"OTEL_EXPORTER_OTLP_PROTOCOL",
-	"OTEL_EXPORTER_OTLP_ENDPOINT",
-	"OTEL_EXPORTER_OTLP_HEADERS",
-	"OTEL_METRIC_EXPORT_INTERVAL",
-	"CLINE_ENVIRONMENT",
-]
+// EverCline independent-distribution policy: upstream builds injected PostHog
+// analytics keys and OpenTelemetry exporter defaults from CI secrets at build
+// time. EverCline never bakes analytics credentials or exporter destinations
+// into shipped artifacts; telemetry is off by default and OpenTelemetry is
+// only available through explicit runtime environment variables.
+const buildTimeEnvs = ["CLINE_ENVIRONMENT"]
 
 buildTimeEnvs.forEach((envVar) => {
 	if (process.env[envVar]) {
