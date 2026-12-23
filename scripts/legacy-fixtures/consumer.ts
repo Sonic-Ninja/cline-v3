@@ -10,7 +10,7 @@ import {
 	type PermissionHandler,
 	type PromptRequest,
 	type PromptResponse,
-} from "cline"
+} from "@sonic-web-dev/evercline"
 
 const options: ClineAgentOptions = { clineDir: "/isolated/consumer" }
 const agent = new ClineAgent(options)

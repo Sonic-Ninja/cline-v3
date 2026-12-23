@@ -9,7 +9,7 @@ The Cline extension exposes an API for other extensions. To use it:
     ```ts
     import type { ClineAPI } from "./cline"
 
-    const clineExtension = vscode.extensions.getExtension<ClineAPI>("sonic-ninja.cline-legacy")
+    const clineExtension = vscode.extensions.getExtension<ClineAPI>("sonic-web-dev.evercline")
     if (!clineExtension?.isActive) {
         throw new Error("Cline extension is not activated")
     }
@@ -64,7 +64,7 @@ To activate Cline before your extension, add it to `extensionDependencies` in yo
 
 ```json
 "extensionDependencies": [
-    "sonic-ninja.cline-legacy"
+    "sonic-web-dev.evercline"
 ]
 ```
 

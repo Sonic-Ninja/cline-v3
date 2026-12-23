@@ -1,22 +1,22 @@
 {
-	"name": "cline-legacy",
-	"displayName": "Cline Legacy",
+	"name": "evercline",
+	"displayName": "EverCline",
 	"description": "Autonomous coding agent right in your IDE, capable of creating/editing files, running commands, using the browser, and more with your permission every step of the way.",
-	"version": "3.89.2",
+	"version": "1.0.0",
 	"icon": "assets/icons/icon.png",
 	"engines": {
 		"vscode": "^1.84.0"
 	},
 	"author": {
-		"name": "Cline Bot Inc."
+		"name": "Sonic Web Development"
 	},
 	"license": "Apache-2.0",
-	"publisher": "sonic-ninja",
+	"publisher": "sonic-web-dev",
 	"repository": {
 		"type": "git",
-		"url": "https://github.com/Sonic-Ninja/cline-v3"
+		"url": "https://github.com/Sonic-Web-Dev/evercline"
 	},
-	"homepage": "https://cline.bot",
+	"homepage": "https://github.com/Sonic-Web-Dev/evercline",
 	"categories": [
 		"AI",
 		"Chat",
@@ -48,7 +48,7 @@
 	"main": "./dist/extension.js",
 	"contributes": {
 		"icons": {
-			"cline-legacy-icon": {
+			"evercline-icon": {
 				"description": "cline",
 				"default": {
 					"fontPath": "assets/icons/cline-bot.woff",
@@ -111,17 +111,17 @@
 		"viewsContainers": {
 			"activitybar": [
 				{
-					"id": "cline-legacy-ActivityBar",
-					"title": "Cline Legacy",
+					"id": "evercline-ActivityBar",
+					"title": "EverCline",
 					"icon": "assets/icons/icon.svg"
 				}
 			]
 		},
 		"views": {
-			"cline-legacy-ActivityBar": [
+			"evercline-ActivityBar": [
 				{
 					"type": "webview",
-					"id": "cline-legacy.SidebarProvider",
+					"id": "evercline.SidebarProvider",
 					"name": "",
 					"icon": "assets/icons/icon.svg"
 				}
@@ -129,115 +129,115 @@
 		},
 		"commands": [
 			{
-				"command": "cline-legacy.plusButtonClicked",
+				"command": "evercline.plusButtonClicked",
 				"title": "New Task",
 				"icon": "$(add)"
 			},
 			{
-				"command": "cline-legacy.mcpButtonClicked",
+				"command": "evercline.mcpButtonClicked",
 				"title": "MCP Servers",
 				"icon": "$(server)"
 			},
 			{
-				"command": "cline-legacy.historyButtonClicked",
+				"command": "evercline.historyButtonClicked",
 				"title": "History",
 				"icon": "$(history)"
 			},
 			{
-				"command": "cline-legacy.accountButtonClicked",
+				"command": "evercline.accountButtonClicked",
 				"title": "Account",
 				"icon": "$(account)"
 			},
 			{
-				"command": "cline-legacy.settingsButtonClicked",
+				"command": "evercline.settingsButtonClicked",
 				"title": "Settings",
 				"icon": "$(settings-gear)"
 			},
 			{
-				"command": "cline-legacy.dev.createTestTasks",
+				"command": "evercline.dev.createTestTasks",
 				"title": "Create Test Tasks",
 				"category": "Cline Legacy",
-				"when": "cline-legacy.isDevMode"
+				"when": "evercline.isDevMode"
 			},
 			{
-				"command": "cline-legacy.dev.expireMcpOAuthTokens",
+				"command": "evercline.dev.expireMcpOAuthTokens",
 				"title": "Expire MCP OAuth Tokens (for testing)",
 				"category": "Cline Legacy",
-				"when": "cline-legacy.isDevMode"
+				"when": "evercline.isDevMode"
 			},
 			{
-				"command": "cline-legacy.addToChat",
+				"command": "evercline.addToChat",
 				"title": "Add to Cline",
 				"category": "Cline Legacy"
 			},
 			{
-				"command": "cline-legacy.addTerminalOutputToChat",
+				"command": "evercline.addTerminalOutputToChat",
 				"title": "Add to Cline",
 				"category": "Cline Legacy"
 			},
 			{
-				"command": "cline-legacy.focusChatInput",
+				"command": "evercline.focusChatInput",
 				"title": "Jump to Chat Input",
 				"category": "Cline Legacy"
 			},
 			{
-				"command": "cline-legacy.generateGitCommitMessage",
+				"command": "evercline.generateGitCommitMessage",
 				"title": "Generate Commit Message with Cline",
 				"category": "Cline Legacy",
-				"icon": "$(cline-legacy-icon)"
+				"icon": "$(evercline-icon)"
 			},
 			{
-				"command": "cline-legacy.abortGitCommitMessage",
+				"command": "evercline.abortGitCommitMessage",
 				"title": "Generate Commit Message with Cline - Stop",
 				"category": "Cline Legacy",
 				"icon": "$(debug-stop)"
 			},
 			{
-				"command": "cline-legacy.explainCode",
+				"command": "evercline.explainCode",
 				"title": "Explain with Cline",
 				"category": "Cline Legacy"
 			},
 			{
-				"command": "cline-legacy.improveCode",
+				"command": "evercline.improveCode",
 				"title": "Improve with Cline",
 				"category": "Cline Legacy"
 			},
 			{
-				"command": "cline-legacy.jupyterGenerateCell",
+				"command": "evercline.jupyterGenerateCell",
 				"title": "Generate Jupyter Cell with Cline",
 				"category": "Cline Legacy",
 				"icon": "$(sparkle)"
 			},
 			{
-				"command": "cline-legacy.jupyterExplainCell",
+				"command": "evercline.jupyterExplainCell",
 				"title": "Explain Jupyter Cell with Cline",
 				"category": "Cline Legacy",
 				"icon": "$(question)"
 			},
 			{
-				"command": "cline-legacy.jupyterImproveCell",
+				"command": "evercline.jupyterImproveCell",
 				"title": "Improve Jupyter Cell with Cline",
 				"category": "Cline Legacy",
 				"icon": "$(lightbulb)"
 			},
 			{
-				"command": "cline-legacy.openWalkthrough",
+				"command": "evercline.openWalkthrough",
 				"title": "Open Walkthrough",
 				"category": "Cline Legacy"
 			},
 			{
-				"command": "cline-legacy.reconstructTaskHistory",
+				"command": "evercline.reconstructTaskHistory",
 				"title": "Reconstruct Task History",
 				"category": "Cline Legacy"
 			},
 			{
-				"command": "cline-legacy.reviewComment.reply",
+				"command": "evercline.reviewComment.reply",
 				"title": "Reply",
 				"category": "Cline Legacy",
 				"enablement": "!commentIsEmpty"
 			},
 			{
-				"command": "cline-legacy.reviewComment.addToChat",
+				"command": "evercline.reviewComment.addToChat",
 				"title": "Add to Cline Chat",
 				"category": "Cline Legacy",
 				"icon": "$(link-external)"
@@ -247,10 +247,10 @@
 			{
 				"command": "editor.action.submitComment",
 				"key": "enter",
-				"when": "commentEditorFocused && commentController == cline-legacy-ai-review && !commentIsEmpty"
+				"when": "commentEditorFocused && commentController == evercline-ai-review && !commentIsEmpty"
 			},
 			{
-				"command": "cline-legacy.addToChat",
+				"command": "evercline.addToChat",
 				"key": "cmd+'",
 				"mac": "cmd+'",
 				"win": "ctrl+'",
@@ -258,11 +258,11 @@
 				"when": "editorHasSelection"
 			},
 			{
-				"command": "cline-legacy.generateGitCommitMessage",
+				"command": "evercline.generateGitCommitMessage",
 				"when": "config.git.enabled && scmProvider == git"
 			},
 			{
-				"command": "cline-legacy.focusChatInput",
+				"command": "evercline.focusChatInput",
 				"key": "cmd+'",
 				"mac": "cmd+'",
 				"win": "ctrl+'",
@@ -273,101 +273,101 @@
 		"menus": {
 			"view/title": [
 				{
-					"command": "cline-legacy.plusButtonClicked",
+					"command": "evercline.plusButtonClicked",
 					"group": "navigation@1",
-					"when": "view == cline-legacy.SidebarProvider"
+					"when": "view == evercline.SidebarProvider"
 				},
 				{
-					"command": "cline-legacy.mcpButtonClicked",
+					"command": "evercline.mcpButtonClicked",
 					"group": "navigation@2",
-					"when": "view == cline-legacy.SidebarProvider"
+					"when": "view == evercline.SidebarProvider"
 				},
 				{
-					"command": "cline-legacy.historyButtonClicked",
+					"command": "evercline.historyButtonClicked",
 					"group": "navigation@3",
-					"when": "view == cline-legacy.SidebarProvider"
+					"when": "view == evercline.SidebarProvider"
 				},
 				{
-					"command": "cline-legacy.accountButtonClicked",
+					"command": "evercline.accountButtonClicked",
 					"group": "navigation@5",
-					"when": "view == cline-legacy.SidebarProvider"
+					"when": "view == evercline.SidebarProvider"
 				},
 				{
-					"command": "cline-legacy.settingsButtonClicked",
+					"command": "evercline.settingsButtonClicked",
 					"group": "navigation@6",
-					"when": "view == cline-legacy.SidebarProvider"
+					"when": "view == evercline.SidebarProvider"
 				}
 			],
 			"editor/context": [
 				{
-					"command": "cline-legacy.addToChat",
+					"command": "evercline.addToChat",
 					"group": "navigation",
 					"when": "editorHasSelection"
 				}
 			],
 			"terminal/context": [
 				{
-					"command": "cline-legacy.addTerminalOutputToChat",
+					"command": "evercline.addTerminalOutputToChat",
 					"group": "navigation"
 				}
 			],
 			"scm/title": [
 				{
-					"command": "cline-legacy.generateGitCommitMessage",
+					"command": "evercline.generateGitCommitMessage",
 					"group": "navigation",
-					"when": "config.git.enabled && scmProvider == git && !cline-legacy.isGeneratingCommit"
+					"when": "config.git.enabled && scmProvider == git && !evercline.isGeneratingCommit"
 				},
 				{
-					"command": "cline-legacy.abortGitCommitMessage",
+					"command": "evercline.abortGitCommitMessage",
 					"group": "navigation",
-					"when": "config.git.enabled && scmProvider == git && cline-legacy.isGeneratingCommit"
+					"when": "config.git.enabled && scmProvider == git && evercline.isGeneratingCommit"
 				}
 			],
 			"notebook/toolbar": [
 				{
-					"command": "cline-legacy.jupyterGenerateCell",
+					"command": "evercline.jupyterGenerateCell",
 					"group": "navigation/add@1",
 					"when": "notebookType == 'jupyter-notebook'"
 				}
 			],
 			"notebook/cell/title": [
 				{
-					"command": "cline-legacy.jupyterExplainCell",
+					"command": "evercline.jupyterExplainCell",
 					"group": "inline@1",
 					"when": "notebookType == 'jupyter-notebook'"
 				},
 				{
-					"command": "cline-legacy.jupyterImproveCell",
+					"command": "evercline.jupyterImproveCell",
 					"group": "inline@2",
 					"when": "notebookType == 'jupyter-notebook'"
 				}
 			],
 			"commandPalette": [
 				{
-					"command": "cline-legacy.generateGitCommitMessage",
-					"when": "config.git.enabled && !cline-legacy.isGeneratingCommit"
+					"command": "evercline.generateGitCommitMessage",
+					"when": "config.git.enabled && !evercline.isGeneratingCommit"
 				},
 				{
-					"command": "cline-legacy.abortGitCommitMessage",
-					"when": "config.git.enabled && cline-legacy.isGeneratingCommit"
+					"command": "evercline.abortGitCommitMessage",
+					"when": "config.git.enabled && evercline.isGeneratingCommit"
 				},
 				{
-					"command": "cline-legacy.reviewComment.reply",
+					"command": "evercline.reviewComment.reply",
 					"when": "false"
 				}
 			],
 			"comments/commentThread/context": [
 				{
-					"command": "cline-legacy.reviewComment.reply",
+					"command": "evercline.reviewComment.reply",
 					"group": "inline",
-					"when": "commentController == cline-legacy-ai-review"
+					"when": "commentController == evercline-ai-review"
 				}
 			],
 			"comments/commentThread/title": [
 				{
-					"command": "cline-legacy.reviewComment.addToChat",
+					"command": "evercline.reviewComment.addToChat",
 					"group": "inline",
-					"when": "commentController == cline-legacy-ai-review"
+					"when": "commentController == evercline-ai-review"
 				}
 			]
 		},
@@ -626,5 +626,8 @@
 		"all": true,
 		"exclude-after-remap": true
 	},
-	"private": true
+	"private": true,
+	"bugs": {
+		"url": "https://github.com/Sonic-Web-Dev/evercline/issues"
+	}
 }

@@ -1,31 +1,31 @@
 {
-  "name": "cline-legacy-integration",
-  "version": "0.1.0",
-  "private": true,
-  "description": "Cline v3.89.2 extension and legacy CLI/SDK sharing the original task runtime",
-  "type": "module",
-  "engines": {
-    "node": ">=22"
-  },
-  "scripts": {
-    "setup": "node scripts/setup-legacy.mjs",
-    "generate": "npm --prefix apps/vscode run protos",
-    "build": "npm run build:extension && npm run build:cli",
-    "build:extension": "npm --prefix apps/vscode run package",
-    "build:cli": "npm run generate && npm --prefix apps/cli run build:production",
-    "build:sdk": "npm run build:cli",
-    "typecheck": "npm --prefix apps/vscode run check-types && npm --prefix apps/cli run typecheck",
-    "test": "npm run generate && npm --prefix apps/vscode run test:unit && npm --prefix apps/vscode/webview-ui test && npm --prefix apps/cli run test:run",
-    "test:cli": "npm run generate && npm --prefix apps/cli run test:run",
-    "verify:package": "node scripts/verify-legacy-package.mjs",
-    "package:extension": "node scripts/package-legacy-extension.mjs",
-    "verify": "npm run typecheck && npm test && npm run build:cli && npm run package:extension && npm run verify:package",
-    "dev:extension": "npm --prefix apps/vscode run dev",
-    "dev:cli": "npm --prefix apps/cli run watch"
-  },
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/Sonic-Ninja/cline-v3.git"
-  },
-  "license": "Apache-2.0"
+	"name": "evercline-integration",
+	"version": "0.1.0",
+	"private": true,
+	"description": "EverCline: Cline v3.89.2-derived extension and CLI/SDK sharing the original task runtime",
+	"type": "module",
+	"engines": {
+		"node": ">=22"
+	},
+	"scripts": {
+		"setup": "node scripts/setup-legacy.mjs",
+		"generate": "npm --prefix apps/vscode run protos",
+		"build": "npm run build:extension && npm run build:cli",
+		"build:extension": "npm --prefix apps/vscode run package",
+		"build:cli": "npm run generate && npm --prefix apps/cli run build:production",
+		"build:sdk": "npm run build:cli",
+		"typecheck": "npm --prefix apps/vscode run check-types && npm --prefix apps/cli run typecheck",
+		"test": "npm run generate && npm --prefix apps/vscode run test:unit && npm --prefix apps/vscode/webview-ui test && npm --prefix apps/cli run test:run",
+		"test:cli": "npm run generate && npm --prefix apps/cli run test:run",
+		"verify:package": "node scripts/verify-legacy-package.mjs",
+		"package:extension": "node scripts/package-legacy-extension.mjs",
+		"verify": "npm run typecheck && npm test && npm run build:cli && npm run package:extension && npm run verify:package",
+		"dev:extension": "npm --prefix apps/vscode run dev",
+		"dev:cli": "npm --prefix apps/cli run watch"
+	},
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/Sonic-Web-Dev/evercline.git"
+	},
+	"license": "Apache-2.0"
 }

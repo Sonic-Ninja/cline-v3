@@ -824,7 +824,7 @@ async function runAuth(options: {
 // Setup CLI commands
 const program = new Command()
 
-program.name("cline").description("Cline CLI - AI coding assistant in your terminal").version(CLI_VERSION)
+program.name("evercline").description("EverCline CLI - AI coding assistant in your terminal").version(CLI_VERSION)
 
 // Enable positional options to avoid conflicts between root and subcommand options with the same name
 program.enablePositionalOptions()
@@ -899,8 +899,8 @@ mcpCommand
 
 program
 	.command("version")
-	.description("Show Cline CLI version number")
-	.action(() => printInfo(`Cline CLI version: ${CLI_VERSION}`))
+	.description("Show EverCline CLI version number")
+	.action(() => printInfo(`EverCline CLI version: ${CLI_VERSION}`))
 
 program
 	.command("update")

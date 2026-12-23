@@ -1,11 +1,11 @@
 {
-	"name": "cline",
-	"version": "2.18.0-legacy.1",
-	"description": "Legacy Cline CLI and programmatic SDK backed by the shared v3.89.2 task runtime",
+	"name": "@sonic-web-dev/evercline",
+	"version": "1.0.0",
+	"description": "EverCline CLI and SDK - independently maintained continuation of the Cline v3 agent harness",
 	"main": "dist/lib.mjs",
 	"types": "dist/lib.d.ts",
 	"bin": {
-		"cline": "./dist/cli.mjs"
+		"evercline": "./dist/cli.mjs"
 	},
 	"exports": {
 		".": {
@@ -22,7 +22,7 @@
 		"x64",
 		"arm64"
 	],
-	"man": "./man/cline.1",
+	"man": "./man/evercline.1",
 	"type": "module",
 	"engines": {
 		"node": ">=22.0.0"
@@ -63,11 +63,11 @@
 	"license": "Apache-2.0",
 	"repository": {
 		"type": "git",
-		"url": "https://github.com/Sonic-Ninja/cline-v3"
+		"url": "https://github.com/Sonic-Web-Dev/evercline"
 	},
-	"homepage": "https://github.com/Sonic-Ninja/cline-v3",
+	"homepage": "https://github.com/Sonic-Web-Dev/evercline",
 	"bugs": {
-		"url": "https://github.com/Sonic-Ninja/cline-v3/issues"
+		"url": "https://github.com/Sonic-Web-Dev/evercline/issues"
 	},
 	"devDependencies": {
 		"@types/better-sqlite3": "^7.6.13",

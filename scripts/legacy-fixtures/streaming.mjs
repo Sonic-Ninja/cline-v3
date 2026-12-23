@@ -13,7 +13,7 @@ Object.assign(process.env, {
 	NO_PROXY: "127.0.0.1,localhost",
 	no_proxy: "127.0.0.1,localhost",
 })
-const { ClineAgent } = await import("cline")
+const { ClineAgent } = await import("@sonic-web-dev/evercline")
 const [installedCli] = process.argv.slice(2)
 const requests = []
 const sockets = new Set()

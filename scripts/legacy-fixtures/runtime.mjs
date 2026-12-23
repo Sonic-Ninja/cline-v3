@@ -10,7 +10,7 @@ process.env.CLINE_DIR = configDir
 process.env.NO_PROXY = "127.0.0.1,localhost"
 process.env.no_proxy = "127.0.0.1,localhost"
 const originalConsoleLog = console.log
-const { ClineAgent } = await import("cline")
+const { ClineAgent } = await import("@sonic-web-dev/evercline")
 assert.equal(console.log, originalConsoleLog, "Importing the installed SDK must preserve the consumer's console.log")
 console.log("PASS: installed SDK import preserves the consumer's console.log")
 

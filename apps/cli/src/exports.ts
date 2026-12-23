@@ -6,16 +6,19 @@
  *
  * @example
  * ```typescript
- * import { ClineAgent } from "cline"
+ * import { ClineAgent } from "@sonic-web-dev/evercline"
  *
  * const agent = new ClineAgent()
  * await agent.initialize({ clientCapabilities: {} })
  * const session = await agent.newSession({ cwd: process.cwd() })
  * ```
- * @module cline
+ * @module @sonic-web-dev/evercline
  */
 
 export { ClineAgent } from "./agent/ClineAgent.js"
+// EverCline brand alias: the same implementation as ClineAgent (not a second
+// runtime). ClineAgent remains the compatibility export for existing consumers.
+export { ClineAgent as EverClineAgent } from "./agent/ClineAgent.js"
 export { ClineSessionEmitter } from "./agent/ClineSessionEmitter.js"
 export type {
 	AcpAgentOptions,
