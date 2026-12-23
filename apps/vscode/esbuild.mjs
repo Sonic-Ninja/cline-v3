@@ -195,6 +195,7 @@ const extensionConfig = {
 	entryPoints: ["src/extension.ts"],
 	outfile: `${destDir}/extension.js`,
 	external: ["vscode"],
+	metafile: true,
 }
 
 // Standalone-specific configuration
@@ -217,13 +218,42 @@ const e2eBuildConfig = {
 	plugins: [aliasResolverPlugin, esbuildProblemMatcherPlugin],
 }
 
+/**
+ * Runtime-provenance invariant for the packaged extension (EverCline).
+ *
+ * The shipped extension bundle must be built from the canonical v3 Task
+ * runtime in src/core/task and must never include the upstream replacement
+ * runtime (sdk/packages/* or @cline/core). This mirrors the CLI/SDK guard in
+ * apps/cli/esbuild.mts so all three products carry executable provenance
+ * evidence, not just a manifest claim. The metafile is persisted so the
+ * packaging step can re-verify the exact artifact.
+ */
+function verifyLegacyCore(result) {
+	if (!result.metafile) {
+		throw new Error("Missing build metadata for the extension bundle")
+	}
+	const inputs = Object.keys(result.metafile.inputs).map((input) => input.replaceAll("\\", "/"))
+	if (!inputs.some((input) => input.endsWith("src/core/task/index.ts"))) {
+		throw new Error("extension bundle does not include the canonical legacy Task runtime")
+	}
+	if (inputs.some((input) => input.includes("sdk/packages/") || input.includes("node_modules/@cline/core/"))) {
+		throw new Error("extension bundle includes the replacement SDK runtime")
+	}
+	const metadataDirectory = `${destDir}/build-metadata`
+	fs.mkdirSync(metadataDirectory, { recursive: true })
+	fs.writeFileSync(`${metadataDirectory}/extension.json`, JSON.stringify(result.metafile, null, 2))
+}
+
 async function main() {
 	const config = standalone ? standaloneConfig : e2eBuild ? e2eBuildConfig : extensionConfig
 	const extensionCtx = await esbuild.context(config)
 	if (watch) {
 		await extensionCtx.watch()
 	} else {
-		await extensionCtx.rebuild()
+		const result = await extensionCtx.rebuild()
+		if (config === extensionConfig) {
+			verifyLegacyCore(result)
+		}
 		await extensionCtx.dispose()
 	}
 }

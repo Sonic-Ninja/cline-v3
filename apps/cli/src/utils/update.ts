@@ -1,443 +1,78 @@
-import { type ChildProcess, spawn, spawnSync } from "node:child_process"
-import { realpathSync } from "node:fs"
-import { exit } from "node:process"
-import { ClineEndpoint } from "@/config"
-import { fetch } from "@/shared/net"
-import { printInfo, printSuccess, printWarning } from "./display"
-import { resolveKanbanInstallCommand, spawnKanbanInstallProcess } from "./kanban"
+import { printInfo } from "./display"
 
-export enum PackageManager {
-	NPM = "npm",
-	PNPM = "pnpm",
-	YARN = "yarn",
-	BUN = "bun",
-	NPX = "npx",
-	UNKNOWN = "unknown",
-}
-
-interface InstallationInfo {
-	packageManager: PackageManager
-	updateCommand?: string
-}
+/**
+ * EverCline maintained-distribution update policy.
+ *
+ * EverCline is an independently maintained continuation of the Cline v3
+ * harness. The upstream `cline` npm package has moved to a different runtime
+ * and MUST NEVER replace this build, regardless of what version string this
+ * build carries. Earlier revisions suppressed upstream self-update only when
+ * the version contained the substring "-legacy."; that was fragile because an
+ * ordinary EverCline release version (for example "1.0.0" or "3.89.3") would
+ * silently re-enable installation of the upstream package, the Kanban UI, and
+ * the replacement SDK.
+ *
+ * This module is the single policy source. The rules are explicit and do not
+ * depend on version spelling:
+ *
+ *  1. Automatic installation updates are DISABLED. Startup never contacts a
+ *     package registry and never spawns an installer.
+ *  2. The manual update command never installs anything. It prints verified
+ *     EverCline instructions pointing at the maintained repository.
+ *  3. Nothing in this module may install or launch the upstream `cline`
+ *     package, the `kanban` package, or `@cline/sdk` — not as a primary path
+ *     and not as a fallback.
+ *
+ * Changing this policy (for example to add a notification-only version check
+ * against the maintained repository) requires a deliberate review; see
+ * docs/independence/identity-and-compatibility.md.
+ */
+export const EVERCLINE_UPDATE_POLICY = {
+	/** Automatic self-update on startup. Must stay false for EverCline. */
+	autoUpdateEnabled: false,
+	/** Whether the manual update command may install packages. Must stay false. */
+	manualInstallEnabled: false,
+	/** Where users obtain reviewed EverCline updates. */
+	repositoryUrl: "https://github.com/Sonic-Web-Dev/evercline",
+	/** Human-readable release guidance shown by the update command. */
+	releasesUrl: "https://github.com/Sonic-Web-Dev/evercline/releases",
+} as const
 
 interface CheckForUpdatesOptions {
 	verbose?: boolean
+	/** Retained for call-site compatibility; Kanban is never installed or updated. */
 	includeKanban?: boolean
 }
 
 /**
- * Check if a version string is a nightly build.
- */
-function isNightlyVersion(version: string): boolean {
-	return version.includes("-nightly.")
-}
-
-/**
- * Get the npm tag to use based on the current version.
- */
-function getNpmTag(currentVersion: string): string {
-	return isNightlyVersion(currentVersion) ? "nightly" : "latest"
-}
-
-/**
- * Detect how the CLI was installed and return the appropriate update command.
- * Uses the correct npm tag based on whether the current version is nightly.
- */
-function getInstallationInfo(currentVersion: string): InstallationInfo {
-	const tag = getNpmTag(currentVersion)
-
-	try {
-		const scriptPath = realpathSync(process.argv[1] || "").replace(/\\/g, "/")
-
-		// npx - skip auto-update (ephemeral execution)
-		if (scriptPath.includes("/.npm/_npx") || scriptPath.includes("/npm/_npx")) {
-			return { packageManager: PackageManager.NPX }
-		}
-
-		// pnpm global
-		if (scriptPath.includes("/.pnpm/global") || scriptPath.includes("/pnpm/global")) {
-			return {
-				packageManager: PackageManager.PNPM,
-				updateCommand: `pnpm add -g cline@${tag}`,
-			}
-		}
-
-		// yarn global
-		if (scriptPath.includes("/.yarn/") || scriptPath.includes("/yarn/global")) {
-			return {
-				packageManager: PackageManager.YARN,
-				updateCommand: `yarn global add cline@${tag}`,
-			}
-		}
-
-		// bun global
-		if (scriptPath.includes("/.bun/bin")) {
-			return {
-				packageManager: PackageManager.BUN,
-				updateCommand: `bun add -g cline@${tag}`,
-			}
-		}
-
-		// npm global (node_modules/cline)
-		if (scriptPath.includes("/node_modules/cline/")) {
-			return {
-				packageManager: PackageManager.NPM,
-				updateCommand: `npm install -g cline@${tag}`,
-			}
-		}
-	} catch {
-		// If we can't resolve the path, assume unknown
-	}
-
-	return { packageManager: PackageManager.UNKNOWN }
-}
-
-/**
- * Fetch the latest version from npm registry.
- * Uses the appropriate tag based on whether the current version is nightly.
- */
-async function getLatestVersion(currentVersion: string): Promise<string | null> {
-	return getLatestPackageVersion("cline", getNpmTag(currentVersion))
-}
-
-async function getLatestPackageVersion(packageName: string, tag = "latest"): Promise<string | null> {
-	try {
-		const response = await fetch(`https://registry.npmjs.org/${encodeURIComponent(packageName)}/${tag}`)
-		if (!response.ok) return null
-		const data = (await response.json()) as { version: string }
-		return data.version || null
-	} catch {
-		return null
-	}
-}
-
-async function getLatestKanbanVersion(): Promise<string | null> {
-	return getLatestPackageVersion("kanban")
-}
-
-function getInstalledKanbanVersion(): string | null {
-	try {
-		const command = process.platform === "win32" ? "kanban.cmd" : "kanban"
-		const result = spawnSync(command, ["--version"], {
-			encoding: "utf8",
-			shell: process.platform === "win32",
-		})
-		if (result.status !== 0) {
-			return null
-		}
-
-		const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`.trim()
-		const versionMatch = output.match(/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/)
-		return versionMatch?.[0] ?? null
-	} catch {
-		return null
-	}
-}
-
-/**
- * Auto-update check that runs on CLI startup.
- * Checks for updates asynchronously (non-blocking), then spawns a detached
- * process to install if a newer version is available.
+ * Startup auto-update hook.
  *
- * Supports npm, pnpm, yarn, and bun global installs.
- * Skipped for npx, local dev, unknown installations, and bundled enterprise packages.
- * Can be disabled with CLINE_NO_AUTO_UPDATE=1 environment variable.
+ * Intentionally a no-op for every version string: EverCline never performs
+ * automatic installation updates, never queries the upstream npm registry,
+ * and never spawns a package manager. This holds for legacy-suffixed
+ * versions, stable versions, and prereleases alike.
  */
-export function autoUpdateOnStartup(currentVersion: string): void {
-	// This fork deliberately preserves the legacy harness. The upstream npm
-	// package has moved to a different runtime and must never replace this build.
-	if (currentVersion.includes("-legacy.")) {
-		return
-	}
-
-	// Skip in dev mode
-	if (process.env.IS_DEV === "true") {
-		return
-	}
-
-	// Skip if auto-update is disabled via env var
-	if (process.env.CLINE_NO_AUTO_UPDATE === "1") {
-		return
-	}
-
-	// Skip if using bundled enterprise config (single source of truth)
-	if (ClineEndpoint.isBundledConfig()) {
-		return
-	}
-
-	const { updateCommand } = getInstallationInfo(currentVersion)
-	if (!updateCommand) {
-		return
-	}
-
-	// Async version check - non-blocking, fire and forget
-	checkAndUpdate(currentVersion, updateCommand)
-}
-
-async function checkAndUpdate(currentVersion: string, updateCommand: string): Promise<void> {
-	try {
-		const latestVersion = await getLatestVersion(currentVersion)
-		if (!latestVersion) return
-
-		// Only update if latest is newer
-		if (compareVersions(currentVersion, latestVersion) >= 0) return
-
-		// Spawn detached process to run the update command
-		const child = spawn(updateCommand, {
-			shell: true,
-			detached: true,
-			stdio: "ignore",
-			env: process.env,
-		})
-		child.unref()
-	} catch {
-		// Silently ignore errors - auto-update is best-effort
-	}
-}
-
-async function waitForProcessExit(updateProcess: ChildProcess): Promise<number> {
-	return new Promise<number>((resolve, reject) => {
-		updateProcess.once("close", (code) => {
-			resolve(code ?? 1)
-		})
-
-		updateProcess.once("error", (error) => {
-			reject(error)
-		})
-	})
-}
-
-async function runClineUpdate(updateCommand: string): Promise<number> {
-	const updateProcess = spawn(updateCommand, {
-		stdio: "inherit",
-		shell: true,
-		env: process.env,
-		windowsHide: true,
-	})
-
-	return waitForProcessExit(updateProcess)
-}
-
-type KanbanInstallCommand = NonNullable<ReturnType<typeof resolveKanbanInstallCommand>>
-
-async function runKanbanUpdate(installCommand: KanbanInstallCommand): Promise<number> {
-	const updateProcess = spawnKanbanInstallProcess(installCommand, {
-		env: process.env,
-		windowsHide: true,
-	})
-	return waitForProcessExit(updateProcess)
-}
-
-function formatUpdateSummaryTargets(targets: string[]): string {
-	if (targets.length === 0) {
-		return ""
-	}
-	if (targets.length === 1) {
-		return targets[0]
-	}
-	if (targets.length === 2) {
-		return `${targets[0]} and ${targets[1]}`
-	}
-	return `${targets.slice(0, -1).join(", ")}, and ${targets.at(-1)}`
+export function autoUpdateOnStartup(_currentVersion: string): void {
+	// EVERCLINE_UPDATE_POLICY.autoUpdateEnabled is false by policy.
+	// No registry fetch. No installer spawn. No Kanban. No fallback.
+	return
 }
 
 /**
- * Check for updates and install if available (manual command)
+ * Manual update command (`evercline update` / `--update`).
+ *
+ * Gives verified EverCline instructions instead of installing packages.
+ * Never contacts the upstream registry, never installs `cline`, `kanban`,
+ * or `@cline/sdk`, and never executes a downloaded script — for every
+ * version string.
  */
-export async function checkForUpdates(currentVersion: string, options: CheckForUpdatesOptions = {}) {
-	if (currentVersion.includes("-legacy.")) {
-		printInfo(`Cline legacy harness ${currentVersion} is pinned to this fork.`)
-		printInfo("Build or install reviewed updates from https://github.com/Sonic-Ninja/cline-v3.")
-		return
+export async function checkForUpdates(currentVersion: string, options: CheckForUpdatesOptions = {}): Promise<void> {
+	printInfo(`EverCline ${currentVersion} uses a maintained-distribution update policy.`)
+	printInfo("Automatic package updates are disabled for this independently maintained build.")
+	printInfo(`Review and install updates from ${EVERCLINE_UPDATE_POLICY.repositoryUrl}`)
+	printInfo(`Release notes and artifacts: ${EVERCLINE_UPDATE_POLICY.releasesUrl}`)
+	if (options.verbose) {
+		printInfo(`Current version: ${currentVersion}`)
+		printInfo("Policy: autoUpdateEnabled=false, manualInstallEnabled=false")
 	}
-
-	const includeKanban = options.includeKanban ?? true
-
-	printInfo("Checking for updates to cline and kanban packages...")
-
-	const { updateCommand, packageManager } = getInstallationInfo(currentVersion)
-
-	try {
-		const latestClineVersion = await getLatestVersion(currentVersion)
-		const canCheckClineVersion = latestClineVersion !== null
-
-		if (options?.verbose) {
-			printInfo(`Current version: ${currentVersion}`)
-			printInfo(`Package manager: ${packageManager}`)
-			if (canCheckClineVersion) {
-				printInfo(`Latest version: ${latestClineVersion}`)
-			}
-		}
-
-		if (!canCheckClineVersion) {
-			printWarning("Failed to check for Cline updates: could not fetch latest version")
-		}
-
-		const clineComparison = latestClineVersion ? compareVersions(currentVersion, latestClineVersion) : null
-		const clineUpdateAvailable = clineComparison !== null && clineComparison < 0
-		const clineIsUpToDate = clineComparison !== null && clineComparison === 0
-		const canUpdateCline = clineUpdateAvailable && Boolean(updateCommand)
-
-		if (clineUpdateAvailable && latestClineVersion) {
-			printInfo(`New version available: ${latestClineVersion} (current: ${currentVersion})`)
-		}
-
-		if (clineUpdateAvailable && !updateCommand) {
-			printInfo("Unable to determine Cline update command for your installation.")
-			printInfo("Please update Cline manually using your package manager.")
-		}
-
-		const kanbanInstallCommand = includeKanban ? resolveKanbanInstallCommand() : null
-		const kanbanInstallerAvailable = kanbanInstallCommand !== null
-		if (includeKanban && !kanbanInstallerAvailable && options.verbose) {
-			printWarning("Unable to determine Kanban update command (npm, pnpm, or bun not found in PATH).")
-		}
-		const latestKanbanVersion = kanbanInstallerAvailable ? await getLatestKanbanVersion() : null
-		const installedKanbanVersion = includeKanban ? getInstalledKanbanVersion() : null
-		const kanbanIsUpToDate =
-			latestKanbanVersion !== null &&
-			installedKanbanVersion !== null &&
-			compareVersions(installedKanbanVersion, latestKanbanVersion) >= 0
-		const shouldInstallKanban =
-			kanbanInstallerAvailable &&
-			latestKanbanVersion !== null &&
-			(installedKanbanVersion === null || compareVersions(installedKanbanVersion, latestKanbanVersion) < 0)
-
-		if (!canCheckClineVersion && !shouldInstallKanban) {
-			exit(1)
-		}
-
-		if (!canUpdateCline && !shouldInstallKanban) {
-			if (clineIsUpToDate && kanbanIsUpToDate && installedKanbanVersion) {
-				printInfo(`You are already on the latest version cline@${currentVersion} and kanban@${installedKanbanVersion}`)
-			} else if (clineIsUpToDate) {
-				printInfo(`You are already on the latest version cline@${currentVersion}`)
-			}
-			exit(0)
-		}
-
-		let hadFailure = false
-		const installedUpdates: string[] = []
-
-		if (canUpdateCline && updateCommand && latestClineVersion) {
-			printInfo(`Installing cline@${latestClineVersion}...`)
-			try {
-				const clineUpdateCode = await runClineUpdate(updateCommand)
-				if (clineUpdateCode === 0) {
-					installedUpdates.push(`cline@${latestClineVersion}`)
-				} else {
-					printWarning(`Cline update failed. Please try running: ${updateCommand}`)
-					hadFailure = true
-				}
-			} catch (error) {
-				const message = error instanceof Error ? error.message : String(error)
-				printWarning(`Failed to run Cline update: ${message}`)
-				printInfo(`Please try running manually: ${updateCommand}`)
-				hadFailure = true
-			}
-		}
-
-		if (shouldInstallKanban && kanbanInstallCommand && latestKanbanVersion) {
-			const kanbanTargetVersion = latestKanbanVersion ?? "latest"
-			printInfo(`Installing kanban@${kanbanTargetVersion}...`)
-			try {
-				const kanbanUpdateCode = await runKanbanUpdate(kanbanInstallCommand)
-				if (kanbanUpdateCode === 0) {
-					installedUpdates.push(`kanban@${kanbanTargetVersion}`)
-				} else {
-					printWarning(`Kanban update failed. Please try running: ${kanbanInstallCommand.displayCommand}`)
-					hadFailure = true
-				}
-			} catch (error) {
-				const message = error instanceof Error ? error.message : String(error)
-				printWarning(`Failed to run Kanban update: ${message}`)
-				if (kanbanInstallCommand) {
-					printInfo(`Please try running manually: ${kanbanInstallCommand.displayCommand}`)
-				}
-				hadFailure = true
-			}
-		}
-
-		if (!hadFailure) {
-			if (installedUpdates.length > 1) {
-				printSuccess(`Installed updates for ${formatUpdateSummaryTargets(installedUpdates)}`)
-			} else if (installedUpdates.length === 1) {
-				printSuccess(`Installed update for ${installedUpdates[0]}`)
-			} else {
-				printInfo("No updates were installed.")
-			}
-		}
-
-		if (hadFailure) {
-			exit(1)
-		}
-
-		if (canUpdateCline || shouldInstallKanban) {
-			exit(0)
-		}
-		exit(1)
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error)
-		printWarning(`Error checking for updates: ${message}`)
-		exit(1)
-	}
-}
-
-interface ParsedVersion {
-	base: number[]
-	isNightly: boolean
-	timestamp: number
-}
-
-/**
- * Parse a version string into its components.
- * Handles both stable versions (2.0.0) and nightly versions (2.0.0-nightly.1736365200).
- */
-function parseVersion(version: string): ParsedVersion {
-	const nightlyMatch = version.match(/^(\d+\.\d+\.\d+)-nightly\.(\d+)$/)
-	if (nightlyMatch) {
-		return {
-			base: nightlyMatch[1].split(".").map(Number),
-			isNightly: true,
-			timestamp: Number.parseInt(nightlyMatch[2], 10),
-		}
-	}
-	return {
-		base: version.split(".").map(Number),
-		isNightly: false,
-		timestamp: 0,
-	}
-}
-
-/**
- * Compare two semantic version strings.
- * Handles both stable versions and nightly versions.
- * Nightly versions are compared by their timestamps.
- * Returns: 1 if v1 > v2, -1 if v1 < v2, 0 if equal
- */
-function compareVersions(v1: string, v2: string): number {
-	const p1 = parseVersion(v1)
-	const p2 = parseVersion(v2)
-
-	// Compare base versions first
-	for (let i = 0; i < Math.max(p1.base.length, p2.base.length); i++) {
-		const part1 = p1.base[i] || 0
-		const part2 = p2.base[i] || 0
-
-		if (part1 > part2) return 1
-		if (part1 < part2) return -1
-	}
-
-	// Base versions are equal, check nightly status
-	// Nightly is considered less than stable (it's a pre-release)
-	if (p1.isNightly && !p2.isNightly) return -1
-	if (!p1.isNightly && p2.isNightly) return 1
-
-	// Both are nightly, compare timestamps
-	if (p1.isNightly && p2.isNightly) {
-		if (p1.timestamp > p2.timestamp) return 1
-		if (p1.timestamp < p2.timestamp) return -1
-	}
-
-	return 0
 }

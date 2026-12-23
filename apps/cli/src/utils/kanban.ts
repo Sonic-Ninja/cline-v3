@@ -1,7 +1,6 @@
 import { type ChildProcess, type SpawnOptions, spawn } from "node:child_process"
 import { accessSync, constants as fsConstants } from "node:fs"
 import { delimiter, extname, join } from "node:path"
-import { version as CLI_VERSION } from "../../package.json"
 
 export const KANBAN_LAUNCH_COMMAND = "kanban"
 export const KANBAN_SHUTDOWN_TIMEOUT_MS = 10_000
@@ -191,21 +190,20 @@ export function forwardSignalToKanbanProcess(options: {
 	options.child.kill(options.signal)
 }
 
-export function shouldLaunchKanbanByDefault(options: {
+export function shouldLaunchKanbanByDefault(_options: {
 	prompt?: string
 	stdinWasPiped: boolean
 	taskId?: string
 	continue?: boolean
 	tui?: boolean
 }): boolean {
-	return (
-		!CLI_VERSION.includes("-legacy.") &&
-		!options.prompt &&
-		!options.stdinWasPiped &&
-		!options.taskId &&
-		!options.continue &&
-		!options.tui
-	)
+	// EverCline policy (version-independent): the Kanban UI is not part of this
+	// maintained distribution and is never launched by default. Earlier
+	// revisions gated this on the version containing "-legacy.", which an
+	// ordinary EverCline release version would have silently re-enabled.
+	// The original v3 terminal UI is the default; see EVERCLINE_UPDATE_POLICY
+	// in ./update.ts for the broader maintained-distribution policy.
+	return false
 }
 
 export function hasUsedLegacyCli(options: {

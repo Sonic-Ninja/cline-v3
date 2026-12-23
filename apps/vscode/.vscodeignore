@@ -35,6 +35,9 @@ sdk/**
 README.marketplace.md
 .README.github.bak
 
+# Build provenance metadata (verified at package time, never shipped)
+dist/build-metadata/**
+
 # Custom
 **/demo.gif
 .nvmrc

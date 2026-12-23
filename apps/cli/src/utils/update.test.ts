@@ -18,24 +18,55 @@ vi.mock("./kanban", () => ({
 	spawnKanbanInstallProcess: mocks.spawnKanbanInstallProcess,
 }))
 
-import { autoUpdateOnStartup, checkForUpdates } from "./update"
+import { autoUpdateOnStartup, checkForUpdates, EVERCLINE_UPDATE_POLICY } from "./update"
 
-describe("legacy fork update behavior", () => {
+/**
+ * The EverCline update policy must be independent of version spelling.
+ * A legacy-suffixed version, an ordinary stable release, a prerelease, and a
+ * nightly-style version must all behave identically: no registry traffic, no
+ * installer processes, no Kanban installation, no upstream fallback.
+ */
+const VERSION_MATRIX = [
+	"2.18.0-legacy.1", // inherited legacy suffix
+	"1.0.0", // first independent EverCline release
+	"3.89.3", // ordinary patch release
+	"1.1.0-rc.1", // prerelease
+	"2.0.0-nightly.1736365200", // nightly-style version
+	"0.0.0", // degenerate version
+]
+
+describe("EverCline maintained-distribution update policy", () => {
 	beforeEach(() => vi.clearAllMocks())
 
-	it("never checks or installs upstream packages automatically", () => {
-		autoUpdateOnStartup("2.18.0-legacy.1")
-		expect(mocks.fetch).not.toHaveBeenCalled()
-		expect(mocks.spawn).not.toHaveBeenCalled()
+	it("declares automatic and manual installation disabled", () => {
+		expect(EVERCLINE_UPDATE_POLICY.autoUpdateEnabled).toBe(false)
+		expect(EVERCLINE_UPDATE_POLICY.manualInstallEnabled).toBe(false)
+		expect(EVERCLINE_UPDATE_POLICY.repositoryUrl).toContain("github.com/Sonic-Web-Dev/evercline")
 	})
 
-	it("directs manual updates to the fork without installing Cline or Kanban", async () => {
-		await checkForUpdates("2.18.0-legacy.1", { includeKanban: true })
-		expect(mocks.printInfo).toHaveBeenCalledWith(expect.stringContaining("https://github.com/Sonic-Ninja/cline-v3"))
-		expect(mocks.fetch).not.toHaveBeenCalled()
-		expect(mocks.spawn).not.toHaveBeenCalled()
-		expect(mocks.spawnSync).not.toHaveBeenCalled()
-		expect(mocks.resolveKanbanInstallCommand).not.toHaveBeenCalled()
-		expect(mocks.spawnKanbanInstallProcess).not.toHaveBeenCalled()
+	for (const version of VERSION_MATRIX) {
+		it(`startup never checks or installs upstream packages (version ${version})`, () => {
+			autoUpdateOnStartup(version)
+			expect(mocks.fetch).not.toHaveBeenCalled()
+			expect(mocks.spawn).not.toHaveBeenCalled()
+			expect(mocks.spawnSync).not.toHaveBeenCalled()
+			expect(mocks.resolveKanbanInstallCommand).not.toHaveBeenCalled()
+			expect(mocks.spawnKanbanInstallProcess).not.toHaveBeenCalled()
+		})
+
+		it(`manual update gives EverCline instructions without installing anything (version ${version})`, async () => {
+			await checkForUpdates(version, { includeKanban: true, verbose: true })
+			expect(mocks.printInfo).toHaveBeenCalledWith(expect.stringContaining("https://github.com/Sonic-Web-Dev/evercline"))
+			expect(mocks.fetch).not.toHaveBeenCalled()
+			expect(mocks.spawn).not.toHaveBeenCalled()
+			expect(mocks.spawnSync).not.toHaveBeenCalled()
+			expect(mocks.resolveKanbanInstallCommand).not.toHaveBeenCalled()
+			expect(mocks.spawnKanbanInstallProcess).not.toHaveBeenCalled()
+		})
+	}
+
+	it("manual update does not exit the process or throw on a failed lookup path", async () => {
+		// There is no network lookup; the command must resolve normally.
+		await expect(checkForUpdates("1.0.0")).resolves.toBeUndefined()
 	})
 })

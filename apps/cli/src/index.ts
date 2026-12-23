@@ -2,7 +2,6 @@
  * Cline CLI - TypeScript implementation with React Ink
  */
 
-import type { ChildProcess } from "node:child_process"
 import { exit } from "node:process"
 import type { ApiProvider } from "@shared/api"
 import { Command } from "commander"
@@ -28,7 +27,6 @@ import { isOpenaiReasoningEffort, OPENAI_REASONING_EFFORT_OPTIONS, type OpenaiRe
 import { version as CLI_VERSION } from "../package.json"
 import { runAcpMode } from "./acp/index.js"
 import { App } from "./components/App"
-import { KanbanMigrationView } from "./components/KanbanMigrationView"
 import { checkRawModeSupport } from "./context/StdinContext"
 import { createCliHostBridgeProvider } from "./controllers"
 import { CliCommentReviewController } from "./controllers/CliCommentReviewController"
@@ -36,20 +34,7 @@ import { CliWebviewProvider } from "./controllers/CliWebviewProvider"
 import { isAuthConfigured } from "./utils/auth"
 import { restoreConsole, suppressConsoleUnlessVerbose } from "./utils/console"
 import { printInfo, printWarning } from "./utils/display"
-import {
-	forwardSignalToKanbanProcess,
-	isKanbanCommandAvailable,
-	KANBAN_LAUNCH_COMMAND,
-	KANBAN_SHUTDOWN_TIMEOUT_MS,
-	type KanbanMigrationAction,
-	LEGACY_TUI_FLAG,
-	markKanbanMigrationAnnouncementShown,
-	resolveKanbanInstallCommand,
-	shouldLaunchKanbanByDefault,
-	shouldShowKanbanMigrationAnnouncementForCurrentUser,
-	spawnKanbanInstallProcess,
-	spawnKanbanProcess,
-} from "./utils/kanban"
+import { KANBAN_LAUNCH_COMMAND, LEGACY_TUI_FLAG } from "./utils/kanban"
 import { addMcpServerShortcut, type McpAddOptions } from "./utils/mcp"
 import { selectOutputMode } from "./utils/mode-selection"
 import { parseImagesFromInput, processImagePaths } from "./utils/parser"
@@ -267,75 +252,14 @@ function getPlainTextModeReason(options: TaskOptions): string {
 	return getModeSelection(options).reason
 }
 
-function runKanbanAlias(spawnOptions?: Parameters<typeof spawnKanbanProcess>[0]): void {
-	if (CLI_VERSION.includes("-legacy.")) {
-		printWarning("Kanban is not part of this legacy-harness build. Run 'cline' or 'cline --tui' for the legacy terminal UI.")
-		exit(1)
-	}
-
-	const launchKanban = () => {
-		const child = spawnKanbanProcess(spawnOptions)
-		activeKanbanProcess = child
-
-		child.on("error", (error) => {
-			clearActiveKanbanProcess()
-			const errorMessage = error instanceof Error ? ` ${error.message}` : ""
-			printWarning(`Failed to run '${KANBAN_LAUNCH_COMMAND}'.${errorMessage}`)
-			exit(1)
-		})
-
-		child.on("close", (code, signal) => {
-			clearActiveKanbanProcess()
-			exit(resolveProcessExitCode(code, signal))
-		})
-	}
-
-	if (isKanbanCommandAvailable()) {
-		launchKanban()
-		return
-	}
-
-	const installCommand = resolveKanbanInstallCommand()
-	if (!installCommand) {
-		printWarning(
-			`'${KANBAN_LAUNCH_COMMAND}' not found and no supported package manager was detected in PATH (npm, pnpm, bun). Install Kanban globally and try again.`,
-		)
-		exit(1)
-	}
-
-	const installProcess = spawnKanbanInstallProcess(installCommand)
-
-	installProcess.on("error", (error) => {
-		const errorMessage = error instanceof Error ? ` ${error.message}` : ""
-		printWarning(`Failed to run '${installCommand.displayCommand}'.${errorMessage}`)
-		exit(1)
-	})
-
-	installProcess.on("close", (code, signal) => {
-		const installExitCode = resolveProcessExitCode(code, signal)
-		if (installExitCode !== 0) {
-			printWarning(`Failed to install Kanban automatically. Please run '${installCommand.displayCommand}' manually.`)
-			exit(installExitCode)
-		}
-
-		launchKanban()
-	})
-}
-
-async function showKanbanMigrationView(): Promise<KanbanMigrationAction> {
-	let selectedAction: KanbanMigrationAction = "exit"
-
-	await runInkApp(
-		React.createElement(KanbanMigrationView, {
-			isRawModeSupported: checkRawModeSupport(),
-			onSelect: (action: KanbanMigrationAction) => {
-				selectedAction = action
-			},
-		}),
-		async () => {},
+function runKanbanAlias(_spawnOptions?: { cwd?: string }): void {
+	// EverCline policy (version-independent): the Kanban UI is not part of this
+	// maintained distribution. This command never launches or installs the
+	// upstream `kanban` package, regardless of the CLI version string.
+	printWarning(
+		`'${KANBAN_LAUNCH_COMMAND}' is not part of EverCline. Run 'evercline' or 'evercline ${LEGACY_TUI_FLAG}' for the terminal UI.`,
 	)
-
-	return selectedAction
+	exit(1)
 }
 
 async function addMcpServer(name: string, targetOrCommand: string[] = [], options: McpAddOptions): Promise<void> {
@@ -416,47 +340,6 @@ let isShuttingDown = false
 let shutdownExitCode: number | undefined
 // Track if we're in plain text mode (no Ink UI) - set by runTask when piped stdin detected
 let isPlainTextMode = false
-let activeKanbanProcess: ChildProcess | null = null
-let activeKanbanShutdownTimer: NodeJS.Timeout | null = null
-
-function clearActiveKanbanProcess(): void {
-	activeKanbanProcess = null
-	if (activeKanbanShutdownTimer) {
-		clearTimeout(activeKanbanShutdownTimer)
-		activeKanbanShutdownTimer = null
-	}
-}
-
-function requestKanbanProcessShutdown(signal: NodeJS.Signals): void {
-	if (!activeKanbanProcess) {
-		return
-	}
-
-	forwardSignalToKanbanProcess({
-		child: activeKanbanProcess,
-		signal,
-	})
-
-	if (activeKanbanShutdownTimer) {
-		clearTimeout(activeKanbanShutdownTimer)
-	}
-
-	if (signal === "SIGKILL") {
-		activeKanbanShutdownTimer = null
-		return
-	}
-
-	activeKanbanShutdownTimer = setTimeout(() => {
-		if (!activeKanbanProcess) {
-			return
-		}
-		forwardSignalToKanbanProcess({
-			child: activeKanbanProcess,
-			signal: "SIGKILL",
-		})
-	}, KANBAN_SHUTDOWN_TIMEOUT_MS)
-	activeKanbanShutdownTimer.unref?.()
-}
 
 function resolveProcessExitCode(code: number | null, signal: NodeJS.Signals | null): number {
 	if (code !== null) {
@@ -527,17 +410,6 @@ function onUnhandledException(reason: unknown, context: string) {
 
 function setupSignalHandlers() {
 	const shutdown = async (signal: NodeJS.Signals) => {
-		if (activeKanbanProcess) {
-			if (isShuttingDown) {
-				requestKanbanProcessShutdown("SIGKILL")
-				return
-			}
-
-			isShuttingDown = true
-			requestKanbanProcessShutdown(signal === "SIGTERM" ? "SIGTERM" : "SIGINT")
-			return
-		}
-
 		if (isShuttingDown) {
 			// Force exit on second signal
 			process.exit(1)
@@ -1241,33 +1113,8 @@ program
 		// stdinInput has content means stdin was piped with data
 		const stdinWasPiped = stdinInput !== null
 
-		if (
-			shouldLaunchKanbanByDefault({
-				prompt,
-				stdinWasPiped,
-				taskId: options.taskId,
-				continue: options.continue,
-				tui: options.tui,
-			})
-		) {
-			let migrationAction: "kanban" | "exit" = "kanban"
-			const ctx = await initializeCli({ ...options, enableAuth: true })
-			try {
-				if (await shouldShowKanbanMigrationAnnouncementForCurrentUser()) {
-					migrationAction = await showKanbanMigrationView()
-					await markKanbanMigrationAnnouncementShown()
-				}
-			} finally {
-				await disposeCliContext(ctx)
-			}
-
-			if (migrationAction === "exit") {
-				exit(0)
-			}
-
-			runKanbanAlias({ cwd: options.cwd })
-			return
-		}
+		// EverCline never launches the Kanban UI by default; the original v3
+		// terminal UI is the default for every version string.
 
 		if (options.taskId && options.continue) {
 			printWarning("Use either --taskId or --continue, not both.")
