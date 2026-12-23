@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, it } from "mocha"
 import sinon from "sinon"
 import { ClineAccountService } from "@/services/account/ClineAccountService"
 import { AuthService } from "@/services/auth/AuthService"
+import * as independencePolicy from "@/shared/services/config/evercline-independence"
 
 describe("fetchRemoteConfig", () => {
 	let sandbox: sinon.SinonSandbox
@@ -27,10 +28,33 @@ describe("fetchRemoteConfig", () => {
 		sandbox.stub(diskStorage, "writeRemoteConfigToCache").resolves()
 		sandbox.stub(diskStorage, "readRemoteConfigFromCache").resolves({ version: "v1" })
 		sandbox.stub(diskStorage, "deleteRemoteConfigFromCache").resolves()
+		// EverCline disables the remote-config fetch by policy; these tests
+		// exercise the preserved underlying behavior, so open the gate here.
+		// The default-disabled behavior is asserted in its own test below.
+		sandbox.stub(independencePolicy, "isRemoteConfigFetchEnabled").returns(true)
 	})
 
 	afterEach(() => {
 		sandbox.restore()
+	})
+
+	it("EverCline default policy: performs no discovery and no network activity", async () => {
+		sandbox.restore()
+		sandbox = sinon.createSandbox()
+		authServiceStub = {}
+		sandbox.stub(AuthService, "getInstance").returns(authServiceStub as AuthService)
+		accountService = new ClineAccountService()
+		sandbox.stub(ClineAccountService, "getInstance").returns(accountService)
+		fetchUserRemoteConfigStub = sandbox.stub(accountService, "fetchUserRemoteConfig")
+		const clearStub = sandbox.stub(remoteConfigUtils, "clearRemoteConfig")
+		const controller = { postStateToWebview: sinon.stub().resolves(), accountService } as any
+
+		// No policy stub: the shipped default (disabled) applies.
+		await remoteConfigFetch.fetchRemoteConfig(controller)
+
+		assert.strictEqual(fetchUserRemoteConfigStub.called, false, "no org discovery may run")
+		assert.strictEqual(clearStub.called, false, "existing local settings are untouched")
+		assert.strictEqual(controller.postStateToWebview.called, false, "no state churn")
 	})
 
 	it("switches org when not in the chosen org", async () => {

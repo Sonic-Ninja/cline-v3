@@ -36,6 +36,7 @@ import { getDistinctId } from "@/services/logging/distinctId"
 import { telemetryService } from "@/services/telemetry"
 import { ClineExtensionContext } from "@/shared/cline"
 import { getAxiosSettings } from "@/shared/net"
+import { isClineAccountEnabled, isMcpMarketplaceFetchEnabled } from "@/shared/services/config/evercline-independence"
 import { ShowMessageType } from "@/shared/proto/host/window"
 import { Logger } from "@/shared/services/Logger"
 import { Session } from "@/shared/services/Session"
@@ -156,9 +157,15 @@ export class Controller {
 		this.accountService = ClineAccountService.getInstance()
 		BannerService.initialize(this)
 
-		this.authService.restoreRefreshTokenAndRetrieveAuthInfo().then(() => {
-			this.startRemoteConfigTimer()
-		})
+		// EverCline: the Cline account backend is not operated for this
+		// independent distribution. Background token restoration/refresh and
+		// the hourly remote-config fetch are disabled by compile-time policy;
+		// direct user-configured providers are unaffected.
+		if (isClineAccountEnabled()) {
+			this.authService.restoreRefreshTokenAndRetrieveAuthInfo().then(() => {
+				this.startRemoteConfigTimer()
+			})
+		}
 
 		this.mcpHub = new McpHub(
 			() => ensureMcpServersDirectoryExists(),
@@ -673,6 +680,12 @@ export class Controller {
 
 	// MCP Marketplace
 	private async fetchMcpMarketplaceFromApi(): Promise<McpMarketplaceCatalog> {
+		// EverCline: the hosted MCP marketplace catalog is a Cline-owned service
+		// and is not fetched by this independent distribution. Manual MCP server
+		// configuration remains fully supported.
+		if (!isMcpMarketplaceFetchEnabled()) {
+			throw new Error("The hosted MCP marketplace is not available in EverCline. Configure MCP servers manually.")
+		}
 		const response = await axios.get(`${ClineEnv.config().mcpBaseUrl}/marketplace`, {
 			headers: {
 				"Content-Type": "application/json",

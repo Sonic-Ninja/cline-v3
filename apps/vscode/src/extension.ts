@@ -19,6 +19,7 @@ import path from "node:path"
 import type { ExtensionContext } from "vscode"
 import { HostProvider } from "@/hosts/host-provider"
 import { vscodeHostBridgeClient } from "@/hosts/vscode/hostbridge/client/host-grpc-client"
+import { isClineAccountEnabled } from "@/shared/services/config/evercline-independence"
 import { createStorageContext } from "@/shared/storage/storage-context"
 import { readTextFromClipboard, writeTextToClipboard } from "@/utils/env"
 import { initialize, tearDown } from "./common"
@@ -524,7 +525,10 @@ ${ctx.cellJson || "{}"}
 		}),
 	)
 
-	// Listen for secrets changes (e.g., cross-window login/logout sync)
+	// Listen for secrets changes (e.g., cross-window login/logout sync).
+	// EverCline: the Cline account backend is not operated for this independent
+	// distribution, so an old stored account secret must never trigger implicit
+	// token restoration. Logout propagation is still honored for cleanliness.
 	const unsubSecrets = storageContext.secrets.onDidChange((event) => {
 		if (event.key === "cline:clineAccountId") {
 			const secretValue = storageContext.secrets.get<string>(event.key)
@@ -533,8 +537,10 @@ ${ctx.cellJson || "{}"}
 
 			const authService = AuthService.getInstance(controller)
 			if (secretValue) {
-				// Secret was added or updated - restore auth info (login from another window)
-				authService?.restoreRefreshTokenAndRetrieveAuthInfo()
+				if (isClineAccountEnabled()) {
+					// Secret was added or updated - restore auth info (login from another window)
+					authService?.restoreRefreshTokenAndRetrieveAuthInfo()
+				}
 			} else {
 				// Secret was removed - handle logout for all windows
 				authService?.handleDeauth(LogoutReason.CROSS_WINDOW_SYNC)

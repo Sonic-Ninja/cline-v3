@@ -3,6 +3,7 @@ import { Controller } from "@/core/controller"
 import { ClineAccountService } from "@/services/account/ClineAccountService"
 import { buildBasicClineHeaders } from "@/services/EnvUtils"
 import { getAxiosSettings } from "@/shared/net"
+import { isRemoteConfigFetchEnabled } from "@/shared/services/config/evercline-independence"
 import { Logger } from "@/shared/services/Logger"
 import { ConfiguredAPIKeys } from "@/shared/storage/state-keys"
 import { ClineEnv } from "../../../config"
@@ -280,6 +281,13 @@ async function ensureUserInOrgWithRemoteConfig(controller: Controller): Promise<
  * @param controller The controller instance
  */
 export async function fetchRemoteConfig(controller: Controller) {
+	// EverCline: enterprise remote configuration is a Cline-hosted service that
+	// is not operated for this independent distribution. Local settings are
+	// authoritative; no startup, hourly, or per-task fetch may run. This gate
+	// covers every caller (controller timer, initTask, auth callback).
+	if (!isRemoteConfigFetchEnabled()) {
+		return
+	}
 	try {
 		await ensureUserInOrgWithRemoteConfig(controller)
 	} catch (error) {
