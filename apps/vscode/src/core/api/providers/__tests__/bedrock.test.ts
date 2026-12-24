@@ -1,4 +1,4 @@
-import { ConverseStreamCommand } from "@aws-sdk/client-bedrock-runtime"
+import { ConverseCommand, ConverseStreamCommand } from "@aws-sdk/client-bedrock-runtime"
 import { bedrockModels, vertexGlobalModels, vertexModels } from "@shared/api"
 import should from "should"
 import { Readable } from "stream"
@@ -778,6 +778,110 @@ describe("AwsBedrockHandler", () => {
 				results[0].text.should.equal("Checking")
 				results[1].type.should.equal("tool_calls")
 			})
+		})
+	})
+
+	describe("createOpenAIMessage", () => {
+		it("should use streaming Converse API without temperature for new GPT models", async () => {
+			const gptOptions: AwsBedrockHandlerOptions = {
+				...mockOptions,
+				apiModelId: "openai.gpt-6.2-astra",
+			}
+			const gptHandler = new AwsBedrockHandler(gptOptions)
+
+			let capturedCommand: any
+			const mockClient = {
+				send: async (command: any) => {
+					capturedCommand = command
+					return {
+						stream: createMockStream([
+							{ messageStart: { role: "assistant" } },
+							{ contentBlockDelta: { delta: { text: "Hello" }, contentBlockIndex: 0 } },
+							{ contentBlockStop: { contentBlockIndex: 0 } },
+							{ messageStop: { stopReason: "end_turn" } },
+							{ metadata: { usage: { inputTokens: 10, outputTokens: 5 } } },
+						]),
+					}
+				},
+			}
+
+			const originalGetBedrockClient = gptHandler["getBedrockClient"]
+			gptHandler["getBedrockClient"] = async () => mockClient as any
+
+			const abortController = new AbortController()
+			const generator = gptHandler["createOpenAIMessage"](
+				"system prompt",
+				[{ role: "user", content: "hi" }],
+				"openai.gpt-6.2-astra",
+				gptHandler.getModel(),
+				abortController.signal,
+				undefined,
+				"openai.gpt-6.2-astra",
+			)
+			const results = await collectGeneratorResults(generator)
+
+			gptHandler["getBedrockClient"] = originalGetBedrockClient
+
+			// Must use the streaming Converse API
+			capturedCommand.should.be.instanceOf(ConverseStreamCommand)
+			// Must NOT include temperature - these models reject it with a ValidationException
+			should.not.exist(capturedCommand.input.inferenceConfig.temperature)
+			capturedCommand.input.inferenceConfig.maxTokens.should.be.above(0)
+
+			// Streamed text should come through
+			const textChunks = results.filter((r) => r.type === "text")
+			textChunks.should.have.length(1)
+			textChunks[0].text.should.equal("Hello")
+		})
+
+		it("should use non-streaming Converse API with temperature for legacy gpt-oss models", async () => {
+			const gptOssOptions: AwsBedrockHandlerOptions = {
+				...mockOptions,
+				apiModelId: "openai.gpt-oss-120b-1:0",
+			}
+			const gptOssHandler = new AwsBedrockHandler(gptOssOptions)
+
+			let capturedCommand: any
+			const mockClient = {
+				send: async (command: any) => {
+					capturedCommand = command
+					return {
+						output: {
+							message: {
+								content: [{ text: "Hello from oss" }],
+							},
+						},
+						usage: { inputTokens: 10, outputTokens: 5 },
+					}
+				},
+			}
+
+			const originalGetBedrockClient = gptOssHandler["getBedrockClient"]
+			gptOssHandler["getBedrockClient"] = async () => mockClient as any
+
+			const abortController = new AbortController()
+			const generator = gptOssHandler["createOpenAIMessage"](
+				"system prompt",
+				[{ role: "user", content: "hi" }],
+				"openai.gpt-oss-120b-1:0",
+				gptOssHandler.getModel(),
+				abortController.signal,
+				undefined,
+				"openai.gpt-oss-120b-1:0",
+			)
+			const results = await collectGeneratorResults(generator)
+
+			gptOssHandler["getBedrockClient"] = originalGetBedrockClient
+
+			// Must use the non-streaming Converse API (gpt-oss doesn't support streaming)
+			capturedCommand.should.be.instanceOf(ConverseCommand)
+			capturedCommand.should.not.be.instanceOf(ConverseStreamCommand)
+			// Legacy gpt-oss models still accept temperature
+			capturedCommand.input.inferenceConfig.temperature.should.equal(0)
+
+			const textChunks = results.filter((r) => r.type === "text")
+			textChunks.should.have.length(1)
+			textChunks[0].text.should.equal("Hello from oss")
 		})
 	})
 
