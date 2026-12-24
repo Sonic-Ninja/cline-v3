@@ -1,4 +1,4 @@
-import { ConverseStreamCommand } from "@aws-sdk/client-bedrock-runtime"
+import { ConverseCommand, ConverseStreamCommand } from "@aws-sdk/client-bedrock-runtime"
 import { bedrockModels, vertexGlobalModels, vertexModels } from "@shared/api"
 import should from "should"
 import { Readable } from "stream"
@@ -243,7 +243,7 @@ describe("AwsBedrockHandler", () => {
 	})
 
 	const mockOptions: AwsBedrockHandlerOptions = {
-		apiModelId: "anthropic.claude-3-7-sonnet-20250219-v1:0",
+		apiModelId: "anthropic.claude-opus-4-1-20250805-v1:0",
 		awsRegion: "us-east-1",
 		awsAccessKey: "test-key",
 		awsSecretKey: "test-secret",
@@ -781,6 +781,110 @@ describe("AwsBedrockHandler", () => {
 		})
 	})
 
+	describe("createOpenAIMessage", () => {
+		it("should use streaming Converse API without temperature for new GPT models", async () => {
+			const gptOptions: AwsBedrockHandlerOptions = {
+				...mockOptions,
+				apiModelId: "openai.gpt-6.2-astra",
+			}
+			const gptHandler = new AwsBedrockHandler(gptOptions)
+
+			let capturedCommand: any
+			const mockClient = {
+				send: async (command: any) => {
+					capturedCommand = command
+					return {
+						stream: createMockStream([
+							{ messageStart: { role: "assistant" } },
+							{ contentBlockDelta: { delta: { text: "Hello" }, contentBlockIndex: 0 } },
+							{ contentBlockStop: { contentBlockIndex: 0 } },
+							{ messageStop: { stopReason: "end_turn" } },
+							{ metadata: { usage: { inputTokens: 10, outputTokens: 5 } } },
+						]),
+					}
+				},
+			}
+
+			const originalGetBedrockClient = gptHandler["getBedrockClient"]
+			gptHandler["getBedrockClient"] = async () => mockClient as any
+
+			const abortController = new AbortController()
+			const generator = gptHandler["createOpenAIMessage"](
+				"system prompt",
+				[{ role: "user", content: "hi" }],
+				"openai.gpt-6.2-astra",
+				gptHandler.getModel(),
+				abortController.signal,
+				undefined,
+				"openai.gpt-6.2-astra",
+			)
+			const results = await collectGeneratorResults(generator)
+
+			gptHandler["getBedrockClient"] = originalGetBedrockClient
+
+			// Must use the streaming Converse API
+			capturedCommand.should.be.instanceOf(ConverseStreamCommand)
+			// Must NOT include temperature - these models reject it with a ValidationException
+			should.not.exist(capturedCommand.input.inferenceConfig.temperature)
+			capturedCommand.input.inferenceConfig.maxTokens.should.be.above(0)
+
+			// Streamed text should come through
+			const textChunks = results.filter((r) => r.type === "text")
+			textChunks.should.have.length(1)
+			textChunks[0].text.should.equal("Hello")
+		})
+
+		it("should use non-streaming Converse API with temperature for legacy gpt-oss models", async () => {
+			const gptOssOptions: AwsBedrockHandlerOptions = {
+				...mockOptions,
+				apiModelId: "openai.gpt-oss-120b-1:0",
+			}
+			const gptOssHandler = new AwsBedrockHandler(gptOssOptions)
+
+			let capturedCommand: any
+			const mockClient = {
+				send: async (command: any) => {
+					capturedCommand = command
+					return {
+						output: {
+							message: {
+								content: [{ text: "Hello from oss" }],
+							},
+						},
+						usage: { inputTokens: 10, outputTokens: 5 },
+					}
+				},
+			}
+
+			const originalGetBedrockClient = gptOssHandler["getBedrockClient"]
+			gptOssHandler["getBedrockClient"] = async () => mockClient as any
+
+			const abortController = new AbortController()
+			const generator = gptOssHandler["createOpenAIMessage"](
+				"system prompt",
+				[{ role: "user", content: "hi" }],
+				"openai.gpt-oss-120b-1:0",
+				gptOssHandler.getModel(),
+				abortController.signal,
+				undefined,
+				"openai.gpt-oss-120b-1:0",
+			)
+			const results = await collectGeneratorResults(generator)
+
+			gptOssHandler["getBedrockClient"] = originalGetBedrockClient
+
+			// Must use the non-streaming Converse API (gpt-oss doesn't support streaming)
+			capturedCommand.should.be.instanceOf(ConverseCommand)
+			capturedCommand.should.not.be.instanceOf(ConverseStreamCommand)
+			// Legacy gpt-oss models still accept temperature
+			capturedCommand.input.inferenceConfig.temperature.should.equal(0)
+
+			const textChunks = results.filter((r) => r.type === "text")
+			textChunks.should.have.length(1)
+			textChunks[0].text.should.equal("Hello from oss")
+		})
+	})
+
 	describe("tool config mapping", () => {
 		it("should map Anthropic tools to Bedrock toolConfig", () => {
 			const handler = new AwsBedrockHandler(mockOptions)
@@ -949,7 +1053,7 @@ describe("AwsBedrockHandler", () => {
 			const crossRegionHandler = new AwsBedrockHandler(crossRegionOptions)
 
 			const modelId = await crossRegionHandler.getModelId()
-			modelId.should.equal("us.anthropic.claude-3-7-sonnet-20250219-v1:0")
+			modelId.should.equal("us.anthropic.claude-opus-4-1-20250805-v1:0")
 		})
 
 		it("should apply EU cross-region prefix", async () => {
@@ -961,7 +1065,7 @@ describe("AwsBedrockHandler", () => {
 			const euHandler = new AwsBedrockHandler(euOptions)
 
 			const modelId = await euHandler.getModelId()
-			modelId.should.equal("eu.anthropic.claude-3-7-sonnet-20250219-v1:0")
+			modelId.should.equal("eu.anthropic.claude-opus-4-1-20250805-v1:0")
 		})
 
 		it("should apply JP cross-region prefix for sonnet 4.5", async () => {
@@ -1009,13 +1113,13 @@ describe("AwsBedrockHandler", () => {
 				...mockOptions,
 				awsUseCrossRegionInference: true,
 				awsUseGlobalInference: true,
-				apiModelId: "anthropic.claude-3-7-sonnet-20250219-v1:0", // 3.7 does not support a global inference profile
+				apiModelId: "anthropic.claude-opus-4-1-20250805-v1:0", // Opus 4.1 does not support a global inference profile
 				awsRegion: "us-west-2",
 			}
 			const usHandler = new AwsBedrockHandler(options)
 
 			const modelId = await usHandler.getModelId()
-			modelId.should.equal("us.anthropic.claude-3-7-sonnet-20250219-v1:0")
+			modelId.should.equal("us.anthropic.claude-opus-4-1-20250805-v1:0")
 		})
 
 		it("should apply APAC cross-region prefix", async () => {
@@ -1027,7 +1131,7 @@ describe("AwsBedrockHandler", () => {
 			const apacHandler = new AwsBedrockHandler(apacOptions)
 
 			const modelId = await apacHandler.getModelId()
-			modelId.should.equal("apac.anthropic.claude-3-7-sonnet-20250219-v1:0")
+			modelId.should.equal("apac.anthropic.claude-opus-4-1-20250805-v1:0")
 		})
 
 		it("should not apply cross-region prefix for custom models even when enabled", async () => {
@@ -1084,11 +1188,11 @@ describe("AwsBedrockHandler", () => {
 			result.should.be.true("Bedrock + Claude 4 should qualify for native tool calling")
 		})
 
-		it("should not use native tool calling for pre-4.0 Claude models", () => {
-			// Claude 3.x models are NOT in the next-gen family and should use XML tools
+		it("should not use native tool calling for non next-gen models", () => {
+			// Models outside the next-gen family (e.g. DeepSeek R1) should use XML tools
 			const { isNativeToolCallingConfig } = require("@utils/model-utils")
 
-			const handler = new AwsBedrockHandler(mockOptions) // uses Claude 3.7
+			const handler = new AwsBedrockHandler({ ...mockOptions, apiModelId: "deepseek.r1-v1:0" })
 			const model = handler.getModel()
 			const providerInfo = {
 				providerId: "bedrock",
@@ -1096,7 +1200,7 @@ describe("AwsBedrockHandler", () => {
 			}
 
 			const result = isNativeToolCallingConfig(providerInfo, true)
-			result.should.be.false("Bedrock + Claude 3.x should NOT use native tool calling")
+			result.should.be.false("Bedrock + non next-gen models should NOT use native tool calling")
 		})
 
 		it("should not use native tool calling when the setting is disabled", () => {

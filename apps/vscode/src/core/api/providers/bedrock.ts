@@ -137,6 +137,12 @@ interface ProviderChainOptions {
 // a special jp inference profile was created for sonnet 4.6, opus 4.6, sonnet 4.5 & haiku 4.5
 // https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-support.html
 const JP_SUPPORTED_CRIS_MODELS = [
+	"anthropic.claude-haiku-5-5",
+	"anthropic.claude-haiku-5-5:1m",
+	"anthropic.claude-sonnet-5-5",
+	"anthropic.claude-sonnet-5-5:1m",
+	"anthropic.claude-opus-5-5",
+	"anthropic.claude-opus-5-5:1m",
 	"anthropic.claude-sonnet-4-6",
 	"anthropic.claude-sonnet-4-6:1m",
 	"anthropic.claude-opus-4-6-v1",
@@ -207,7 +213,7 @@ export class AwsBedrockHandler implements ApiHandler {
 		}
 
 		if (baseModelId.includes("openai")) {
-			yield* this.createOpenAIMessage(systemPrompt, messages, modelId, model, abortSignal, tools)
+			yield* this.createOpenAIMessage(systemPrompt, messages, modelId, model, abortSignal, tools, baseModelId)
 			return
 		}
 
@@ -1226,7 +1232,11 @@ export class AwsBedrockHandler implements ApiHandler {
 
 	/**
 	 * Creates a message using OpenAI models through AWS Bedrock
-	 * Uses non-streaming Converse API and simulates streaming for models that don't support it
+	 *
+	 * New GPT frontier models (gpt-5.x/gpt-6.x) support the streaming Converse API
+	 * but reject the `temperature` inference field entirely, so it must be omitted.
+	 * Legacy gpt-oss models don't support streaming, so they use the non-streaming
+	 * Converse API with simulated streaming (and still accept temperature).
 	 */
 	private async *createOpenAIMessage(
 		systemPrompt: string,
@@ -1235,7 +1245,16 @@ export class AwsBedrockHandler implements ApiHandler {
 		model: { id: string; info: ModelInfo },
 		abortSignal: AbortSignal,
 		tools?: ClineTool[],
+		baseModelId?: string,
 	): ApiStream {
+		const effectiveBaseModelId = baseModelId || modelId
+		const isLegacyGptOss = effectiveBaseModelId.includes("gpt-oss")
+
+		if (!isLegacyGptOss) {
+			yield* this.createOpenAIStreamingMessage(systemPrompt, messages, modelId, model, abortSignal, tools)
+			return
+		}
+
 		// Get Bedrock client with proper credentials
 		const client = await this.getBedrockClient()
 		abortSignal.throwIfAborted()
@@ -1363,6 +1382,53 @@ export class AwsBedrockHandler implements ApiHandler {
 				text: `[ERROR] ${errorMessage}`,
 			}
 		}
+	}
+
+	/**
+	 * Creates a message using the new OpenAI GPT frontier models through AWS Bedrock
+	 * Uses the streaming Converse API. These models reject the `temperature`
+	 * inference field, so it is intentionally omitted.
+	 */
+	private async *createOpenAIStreamingMessage(
+		systemPrompt: string,
+		messages: ClineStorageMessage[],
+		modelId: string,
+		model: { id: string; info: ModelInfo },
+		abortSignal: AbortSignal,
+		tools?: ClineTool[],
+	): ApiStream {
+		// Format messages for the Converse API using the unified formatter
+		const formattedMessages = this.formatMessagesForConverseAPI(messages)
+
+		// Get message indices for caching
+		const userMsgIndices = messages.reduce((acc, msg, index) => (msg.role === "user" ? [...acc, index] : acc), [] as number[])
+		const lastUserMsgIndex = userMsgIndices[userMsgIndices.length - 1] ?? -1
+		const secondLastMsgUserIndex = userMsgIndices[userMsgIndices.length - 2] ?? -1
+
+		// Apply caching controls to messages if model supports caching and option is enabled
+		const enableCaching = (this.options.awsBedrockUsePromptCache && model.info.supportsPromptCache) || false
+		const messagesWithCache = enableCaching
+			? this.applyCacheControlToMessages(formattedMessages, lastUserMsgIndex, secondLastMsgUserIndex)
+			: formattedMessages
+
+		// Prepare system message with caching support
+		const systemMessages = this.prepareSystemMessages(systemPrompt, enableCaching)
+
+		// Prepare the streaming Converse command.
+		// NOTE: Do not set `temperature` — these models reject it with a ValidationException.
+		const toolConfig = this.mapClineToolsToBedrockToolConfig(tools)
+		const command = new ConverseStreamCommand({
+			modelId: modelId,
+			messages: messagesWithCache,
+			system: systemMessages,
+			inferenceConfig: {
+				maxTokens: model.info.maxTokens || 8192,
+			},
+			...(toolConfig ? { toolConfig } : {}),
+		})
+
+		// Execute the streaming request using unified handler
+		yield* this.executeConverseStream(command, model.info, abortSignal)
 	}
 
 	/**
