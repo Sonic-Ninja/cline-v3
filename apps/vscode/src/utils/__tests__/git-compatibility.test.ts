@@ -130,6 +130,13 @@ describe("legacy Git dependency compatibility", function () {
 		const originalIndex = await fs.readFile(path.join(workspace, ".git", "index"))
 		const tracker = await Tracker.create("dependency-test", true, workspace)
 		assert.ok(tracker)
+		// Pin the shadow repository's line-ending behavior with local repo
+		// config (highest precedence). Windows runners ship a host git config
+		// with core.autocrlf=true, and env-level isolation has proven
+		// unreliable for git processes spawned by the production code, which
+		// would rewrite restored fixtures to CRLF and break byte-exact
+		// assertions.
+		await simpleGit(shadowDirectory).addConfig("core.autocrlf", "false")
 		const originalCheckpoint = await tracker.commit()
 		assert.ok(originalCheckpoint)
 		await fs.writeFile(path.join(workspace, "example.txt"), "checkpoint change\n")
