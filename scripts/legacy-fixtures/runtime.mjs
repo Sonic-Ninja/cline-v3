@@ -6,7 +6,7 @@ import path from "node:path"
 
 const workspace = path.resolve("workspace")
 const configDir = path.resolve("cline-config")
-process.env.CLINE_DIR = configDir
+process.env.EVERCLINE_DIR = configDir
 process.env.NO_PROXY = "127.0.0.1,localhost"
 process.env.no_proxy = "127.0.0.1,localhost"
 const originalConsoleLog = console.log
@@ -92,7 +92,7 @@ async function cli(args, { expectedExitCode = 0, interruptWhen } = {}) {
 	return await new Promise((resolve, reject) => {
 		const child = spawn(process.execPath, [installedCli, ...args], {
 			cwd: workspace,
-			env: { ...process.env, CLINE_DIR: configDir, NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" },
+			env: { ...process.env, EVERCLINE_DIR: configDir, NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" },
 			stdio: ["ignore", "pipe", "pipe"],
 		})
 		let output = ""

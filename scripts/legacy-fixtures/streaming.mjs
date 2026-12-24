@@ -8,7 +8,7 @@ const workspace = path.resolve("streaming-workspace")
 const configDir = path.resolve("streaming-config")
 await mkdir(workspace, { recursive: true })
 Object.assign(process.env, {
-	CLINE_DIR: configDir,
+	EVERCLINE_DIR: configDir,
 	CLINE_STREAM_IDLE_TIMEOUT_MS: "1000",
 	NO_PROXY: "127.0.0.1,localhost",
 	no_proxy: "127.0.0.1,localhost",

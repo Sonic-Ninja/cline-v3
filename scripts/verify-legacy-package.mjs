@@ -24,7 +24,7 @@ async function run(command, args, options = {}) {
 			env: {
 				...process.env,
 				PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ""}`,
-				CLINE_DIR: path.join(consumer, "cline-config"),
+				EVERCLINE_DIR: path.join(consumer, "cline-config"),
 			},
 			stdio: ["ignore", "pipe", "pipe"],
 			...spawnOptions,

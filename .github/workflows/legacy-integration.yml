@@ -2,9 +2,9 @@ name: Legacy extension, CLI, and SDK
 
 on:
   pull_request:
-    branches: [integration/legacy-harness, legacy-extension-v3.89.2]
+    branches: [main, integration/legacy-harness, legacy-extension-v3.89.2]
   push:
-    branches: [integration/legacy-harness]
+    branches: [main, integration/legacy-harness]
   workflow_dispatch:
 
 permissions:
@@ -40,8 +40,45 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cline-legacy-artifacts
+          name: evercline-legacy-artifacts
           path: |
             artifacts/
             apps/cli/dist/*.tgz
           if-no-files-found: ignore
+
+  # Installed CLI/SDK smoke on the platforms the primary verify job does not
+  # cover. Builds the CLI from source and then exercises the packed tarball in
+  # a throwaway consumer project exactly as an end user would install it.
+  cli-sdk-smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+          - os: macos-15-intel
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: "true"
+      DO_NOT_TRACK: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            apps/vscode/package-lock.json
+            apps/vscode/webview-ui/package-lock.json
+            apps/cli/package-lock.json
+      - name: Install the three product dependency sets
+        run: npm run setup
+      - name: Run CLI and SDK unit tests
+        run: npm run test:cli
+      - name: Build the CLI and SDK bundle
+        run: npm run build:cli
+      - name: Exercise the installed CLI and SDK
+        run: npm run verify:package

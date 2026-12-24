@@ -21,5 +21,7 @@ jobs:
                   close-issue-message: "This issue was closed because it has been inactive for 14 days since being marked as stale."
                   days-before-pr-stale: -1
                   days-before-pr-close: -1
-                  exempt-issue-labels: "pinned,security"
+                  # bug and question are exempt so tracked P1 fixes (#1-#6) and
+                  # open investigations (#7-#9) are never auto-closed by CI.
+                  exempt-issue-labels: "pinned,security,bug,question"
                   repo-token: ${{ secrets.GITHUB_TOKEN }}

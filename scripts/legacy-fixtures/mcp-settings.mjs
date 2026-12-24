@@ -19,7 +19,7 @@ await writeFile(settingsPath, JSON.stringify(original))
 async function add(name) {
 	return await new Promise((resolve, reject) => {
 		const child = spawn(process.execPath, [installedCli, "mcp", "add", name, "http://127.0.0.1:9/mcp", "--type", "http", "--config", config], {
-			env: { ...process.env, CLINE_DIR: config }, stdio: ["ignore", "pipe", "pipe"],
+			env: { ...process.env, EVERCLINE_DIR: config }, stdio: ["ignore", "pipe", "pipe"],
 		})
 		let output = ""
 		const timer = setTimeout(() => child.kill("SIGKILL"), 45_000)
