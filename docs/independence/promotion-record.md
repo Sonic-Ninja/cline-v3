@@ -73,7 +73,19 @@ Post-replacement verification:
     `core.autocrlf=true`.
   - `disk.test.ts` hooks suite: 20s timeout, because `getAllHooksDirs`
     resolves the Documents folder via a PowerShell spawn on win32, whose
-    cold start exceeded mocha's 2s default on CI.
+    cold start exceeded mocha's 2s default on CI (this fix held).
+- `5746ab533` — the env-level isolation above did not reach git processes
+  spawned by the production checkpoint code on the Windows runner; pinned
+  `core.autocrlf=false` directly in the shadow repository's local config
+  (highest precedence) right after `CheckpointTracker.create`. With this
+  commit, every main workflow is green:
+  - `Legacy extension, CLI, and SDK` run 51505885622 — success
+  - `ext-vscode-test` run 51505885828 — success (first green run of this
+    workflow on the fork)
+  - `ext-vscode-test-e2e` run 51505885593 — success (macos-15-intel needed
+    one rerun after a job-timeout cancellation; ubuntu and windows passed
+    first try)
+  - `CodeQL` run 51505884780 — success
 
 ## Heritage references
 
