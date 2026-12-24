@@ -22,6 +22,9 @@ describe("legacy Git dependency compatibility", function () {
 			.addConfig("user.name", "Cline Test")
 			.addConfig("user.email", "test@cline.invalid")
 			.addConfig("commit.gpgSign", "false")
+			// Windows runners default core.autocrlf=true, which would rewrite
+			// checked-out test fixtures to CRLF and break byte-exact assertions.
+			.addConfig("core.autocrlf", "false")
 		await fs.writeFile(path.join(workspace, "example.txt"), "original\n")
 		await simpleGit(workspace).add("example.txt").commit("initial", { "--no-verify": null })
 	})
@@ -45,7 +48,10 @@ describe("legacy Git dependency compatibility", function () {
 				refs: { fetch: "https://example.invalid/project.git", push: "https://example.invalid/project.git" },
 			},
 		])
-		expect(await getGitRootPath(workspace)).to.equal(await fs.realpath(workspace))
+		// Git reports forward-slash paths on every platform; realpath uses the
+		// native separator on Windows. Compare separator-normalized values.
+		const normalize = (value: string | null | undefined) => value?.replaceAll("\\", "/")
+		expect(normalize(await getGitRootPath(workspace))).to.equal(normalize(await fs.realpath(workspace)))
 		expect(await getAvailableBranches(workspace)).to.deep.equal({
 			localBranches: ["feature/compatibility"],
 			remoteBranches: ["origin/remote-feature"],
