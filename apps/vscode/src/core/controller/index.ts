@@ -359,7 +359,13 @@ export class Controller {
 		this.notifyTaskChanged()
 
 		if (historyItem) {
-			this.task.resumeTaskFromHistory()
+			// Fire-and-forget: the resume ask can be benignly superseded (e.g. a
+			// cancellation re-init followed by host shutdown rejects the pending
+			// resume ask with "Current ask promise was ignored"). An unhandled
+			// rejection here would crash SDK/CLI host processes, so contain it.
+			this.task.resumeTaskFromHistory().catch((error) => {
+				Logger.error("Resume from history did not complete", error)
+			})
 		} else if (task || images || files) {
 			this.task.startTask(task, images, files)
 		}
