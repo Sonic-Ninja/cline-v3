@@ -1,3 +1,27 @@
+Changelog
+
+## [1.0.0] — EverCline
+
+EverCline 1.0.0 establishes this repository as an independently maintained continuation of the Cline v3 harness (extension 3.89.2 and CLI/SDK 2.18.0).
+
+### Changed
+
+- Product identities: VS Code extension `sonic-web-dev.evercline` (displayName **EverCline**), npm package `@sonic-web-dev/evercline`, CLI binary `evercline`, man page `evercline.1`. The SDK keeps exporting `ClineAgent` and adds an `EverClineAgent` alias.
+- User data moved to a separate home: `~/.evercline` (override `EVERCLINE_DIR`; `EVERCLINE_DATA_DIR`/`EVERCLINE_LOG_DIR` for CLI subdirectories) and `Documents/EverCline` for Rules/Workflows/MCP/Hooks/Worktrees. The legacy `CLINE_DIR` variable is deliberately not honored so EverCline and official Cline can never share a store.
+- Telemetry defaults to disabled; the upstream PostHog analytics/error-reporting keys and `data.cline.bot` destinations are removed from the build.
+- Mandatory Cline-service paths (remote config fetch, Cline-account auth restoration, MCP marketplace fetch) are gated off behind a compile-time independence policy.
+- CI gates `main`, runs the combined verify on Linux, and adds installed CLI/SDK smoke jobs on Windows and Intel macOS. Upstream marketplace/nightly/npm/brew publish scripts and release workflow docs are removed.
+
+### Added
+
+- `evercline migrate`: opt-in, copy-based import of an existing `~/.cline` directory (dry-run by default; `--apply` to perform). Never modifies the source, never overwrites destination files, copies secrets with 0o600 permissions, and writes an import manifest.
+- Build provenance guards: extension and CLI bundles are verified to contain the original v3 task runtime (`src/core/task/index.ts`) and to exclude the replacement `@cline/core` engine.
+- Version-independent CLI update policy: the CLI never self-updates to upstream `cline` npm releases at any version.
+
+### Heritage
+
+Preserved unchanged: `legacy-extension-v3.89.2` (`e1bdeeff`) and `legacy-cli-sdk-v2.18.0` (`86f46349`). Entries below this point are the original Cline changelog retained for provenance.
+
 # Changelog
 
 ## [3.89.2]

@@ -293,7 +293,7 @@ async function runTaskInPlainTextMode(
 	// In plain text mode we can't show the interactive auth flow
 	const hasAuth = await isAuthConfigured()
 	if (!hasAuth) {
-		printWarning("Not authenticated. Please run 'cline auth' first to configure your API credentials.")
+		printWarning("Not authenticated. Please run 'evercline auth' first to configure your API credentials.")
 		await disposeCliContext(ctx)
 		exit(1)
 	}
@@ -986,7 +986,7 @@ async function resumeTask(taskId: string, options: TaskOptions & { initialPrompt
 	const historyItem = findTaskInHistory(taskId)
 	if (!historyItem) {
 		printWarning(`Task not found: ${taskId}`)
-		printInfo("Use 'cline history' to see available tasks.")
+		printInfo("Use 'evercline history' to see available tasks.")
 		await disposeCliContext(ctx)
 		exit(1)
 	}
@@ -1038,7 +1038,7 @@ async function continueTask(options: TaskOptions) {
 
 	if (!historyItem) {
 		printWarning(`No previous task found for ${ctx.workspacePath}`)
-		printInfo("Start a new task or use 'cline history' to browse previous tasks.")
+		printInfo("Start a new task or use 'evercline history' to browse previous tasks.")
 		await disposeCliContext(ctx)
 		exit(1)
 	}

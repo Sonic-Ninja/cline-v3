@@ -1,8 +1,8 @@
-# Cline legacy CLI and SDK
+# EverCline CLI and SDK
 
-This package preserves CLI 2.18.0's terminal interface and `ClineAgent` programmatic API, adapted to the final v3.89.2 core in [Sonic-Ninja/cline-v3](https://github.com/Sonic-Ninja/cline-v3).
+This package preserves Cline CLI 2.18.0's terminal interface and `ClineAgent` programmatic API, adapted to the final Cline v3.89.2 core and maintained independently as part of [EverCline](https://github.com/Sonic-Web-Dev/evercline).
 
-Both `dist/cli.mjs` and `dist/lib.mjs` bundle the same controller and task implementation from `apps/vscode/src`. The SDK is the library export of this `cline` package; it does not use the replacement `@cline/sdk` engine.
+Both `dist/cli.mjs` and `dist/lib.mjs` bundle the same controller and task implementation from `apps/vscode/src`. The SDK is the library export of this `@sonic-web-dev/evercline` package; it does not use the replacement `@cline/sdk` engine.
 
 ## Build and install
 
@@ -12,26 +12,36 @@ From the repository root, using Node.js 22 or later:
 npm run setup
 npm run build:cli
 npm --prefix apps/cli run package
-npm install -g ./apps/cli/dist/cline-2.18.0-legacy.1.tgz
-cline --version
+npm install -g ./apps/cli/dist/sonic-web-dev-evercline-1.0.0.tgz
+evercline --version
 ```
 
-The package is marked private to prevent accidental publishing under the upstream npm name. `npm pack` and installing its local tarball remain supported. Running `npm install -g cline` without the tarball installs upstream Cline, which uses a different harness. Fork builds do not automatically update to upstream npm releases.
+The package is marked private to prevent accidental publishing; `npm pack` and installing its local tarball remain supported. The `@sonic-web-dev/evercline` npm identity is provisional until published. Running `npm install -g cline` installs upstream official Cline, which is a different product; EverCline never updates itself to upstream npm releases.
 
 For a programmatic consumer, install the same tarball as a local dependency:
 
 ```sh
-npm install /absolute/path/to/cline-2.18.0-legacy.1.tgz
+npm install /absolute/path/to/sonic-web-dev-evercline-1.0.0.tgz
 ```
 
-The public imports remain:
+The public imports are:
 
 ```ts
-import { ClineAgent, ClineSessionEmitter } from "cline"
-import type { ClineAgentOptions, PermissionHandler } from "cline"
+import { ClineAgent, ClineSessionEmitter } from "@sonic-web-dev/evercline"
+import { EverClineAgent } from "@sonic-web-dev/evercline" // alias for ClineAgent
+import type { ClineAgentOptions, PermissionHandler } from "@sonic-web-dev/evercline"
 ```
 
 Follow the ACP initialization/session lifecycle supported by `ClineAgent` and always call `shutdown()` when finished. The repository's `npm run verify:package` builds an independent TypeScript consumer of the packed artifact and exercises the SDK lifecycle.
+
+## Data and migration
+
+EverCline stores CLI data under `~/.evercline` (override with `EVERCLINE_DIR`; `EVERCLINE_DATA_DIR` and `EVERCLINE_LOG_DIR` override the data and log subdirectories). It never reads or writes official Cline's `~/.cline`. To import a copy of existing Cline data:
+
+```sh
+evercline migrate            # dry-run preview
+evercline migrate --apply    # copy-based import
+```
 
 ## Development and verification
 
@@ -50,4 +60,4 @@ See [DEVELOPMENT.md](./DEVELOPMENT.md) for CLI commands. Shared core changes bel
 
 ## License
 
-[Apache 2.0 © 2026 Cline Bot Inc.](./LICENSE)
+Apache-2.0. EverCline is a continuation of Cline, originally © Cline Bot Inc.; original notices are retained in [LICENSE](./LICENSE).

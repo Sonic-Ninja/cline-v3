@@ -1,6 +1,6 @@
-# Cline CLI
+# EverCline CLI
 
-The preserved CLI for the Sonic-Ninja/cline-v3 fork. Run Cline tasks directly from the terminal with the same underlying functionality as the VS Code extension.
+The EverCline CLI, maintained in [Sonic-Web-Dev/evercline](https://github.com/Sonic-Web-Dev/evercline). Run EverCline tasks directly from the terminal with the same underlying functionality as the VS Code extension.
 
 ## Features
 
@@ -10,7 +10,7 @@ The preserved CLI for the Sonic-Ninja/cline-v3 fork. Run Cline tasks directly fr
 - **Configurable**: Use custom configuration directories and working directories
 - **Image Support**: Attach images to your prompts using file paths or inline references
 
-> This fork packages `cline@2.18.0-legacy.1`. Upstream npm/Homebrew instructions can install the replacement harness; use the local tarball described in [README.md](./README.md).
+> This repository packages `@sonic-web-dev/evercline@1.0.0`. Upstream npm/Homebrew instructions install official Cline's replacement harness instead; use the local tarball described in [README.md](./README.md).
 
 ## Prerequisites
 
@@ -37,17 +37,17 @@ npm --prefix apps/cli run link
 
 ### Interactive Mode (Default)
 
-When you run `cline` without any command, it launches an interactive welcome prompt:
+When you run `evercline` without any command, it launches an interactive welcome prompt:
 
 ```bash
 # Launch interactive mode
-cline
+evercline
 
 # Or run a task directly
-cline "Create a hello world function in Python"
+evercline "Create a hello world function in Python"
 
 # With options
-cline -v --thinking "Analyze this codebase"
+evercline -v --thinking "Analyze this codebase"
 ```
 
 ### Commands
@@ -57,8 +57,8 @@ cline -v --thinking "Analyze this codebase"
 Run a new task with a prompt.
 
 ```bash
-cline task "Create a hello world function in Python"
-cline t "Create a hello world function"
+evercline task "Create a hello world function in Python"
+evercline t "Create a hello world function"
 ```
 
 **Options:**
@@ -79,22 +79,22 @@ cline t "Create a hello world function"
 
 ```bash
 # Run in plan mode with verbose output
-cline task -p -v "Design a REST API"
+evercline task -p -v "Design a REST API"
 
 # Use a specific model with yolo mode
-cline task -m claude-sonnet-4-5-20250929 -y "Refactor this function"
+evercline task -m claude-sonnet-4-5-20250929 -y "Refactor this function"
 
 # Include images with your prompt
-cline task -i screenshot.png diagram.jpg "Fix the UI based on these images"
+evercline task -i screenshot.png diagram.jpg "Fix the UI based on these images"
 
 # Or use inline image references in the prompt
-cline task "Fix the layout shown in @./screenshot.png"
+evercline task "Fix the layout shown in @./screenshot.png"
 
 # Enable extended thinking for complex tasks
-cline task -t "Architect a microservices system"
+evercline task -t "Architect a microservices system"
 
 # Specify working directory
-cline task -c /path/to/project "Add unit tests"
+evercline task -c /path/to/project "Add unit tests"
 ```
 
 #### `history` (alias: `h`)
@@ -102,8 +102,8 @@ cline task -c /path/to/project "Add unit tests"
 List task history with pagination support.
 
 ```bash
-cline history
-cline h
+evercline history
+evercline h
 ```
 
 **Options:**
@@ -118,13 +118,13 @@ cline h
 
 ```bash
 # Show last 10 tasks (default)
-cline history
+evercline history
 
 # Show 20 tasks
-cline history -n 20
+evercline history -n 20
 
 # Show page 2 with 5 tasks per page
-cline history -n 5 -p 2
+evercline history -n 5 -p 2
 ```
 
 #### `config`
@@ -132,7 +132,7 @@ cline history -n 5 -p 2
 Show current configuration including global and workspace state.
 
 ```bash
-cline config
+evercline config
 ```
 
 **Options:**
@@ -146,7 +146,7 @@ cline config
 Authenticate a provider and configure what model is used.
 
 ```bash
-cline auth
+evercline auth
 ```
 
 **Options:**
@@ -165,16 +165,16 @@ cline auth
 
 ```bash
 # Interactive authentication
-cline auth
+evercline auth
 
 # Quick setup with provider and API key
-cline auth -p anthropic -k sk-ant-xxxxx
+evercline auth -p anthropic -k sk-ant-xxxxx
 
 # Full quick setup with model
-cline auth -p openai-native -k sk-xxxxx -m gpt-4o
+evercline auth -p openai-native -k sk-xxxxx -m gpt-4o
 
 # OpenAI-compatible provider with custom base URL
-cline auth -p openai -k your-api-key -b https://api.example.com/v1
+evercline auth -p openai -k your-api-key -b https://api.example.com/v1
 ```
 
 ### Global Options
@@ -197,11 +197,11 @@ These options are available for the default command (running a task directly):
 npm run setup
 npm run generate
 
-# 2. Build and link globally so you can run `cline` from anywhere
+# 2. Build and link globally so you can run `evercline` from anywhere
 npm --prefix apps/cli run link
 
 # 3. Test it
-cline --help
+evercline --help
 ```
 
 ### Scripts
@@ -213,7 +213,7 @@ Run these from the repository root:
 | `npm run setup` | Install extension, webview, and CLI dependencies |
 | `npm run build:cli` | Generate protos and build production CLI and SDK bundles |
 | `npm --prefix apps/cli run link` | Build and link the CLI globally |
-| `npm --prefix apps/cli run unlink` | Remove the global `cline` symlink |
+| `npm --prefix apps/cli run unlink` | Remove the global `evercline` symlink |
 | `npm run dev:cli` | Rebuild bundles when source files change |
 | `npm run test:cli` | Run CLI and SDK unit tests |
 | `npm run verify:package` | Check the packed artifact in an independent consumer |
@@ -222,7 +222,7 @@ Run these from the repository root:
 
 1. Run `npm run generate` and `npm --prefix apps/cli run link` once.
 2. Start `npm run dev:cli` and edit files in `apps/cli/src/` or the shared `apps/vscode/src/` core.
-3. Run `cline` in another terminal to try changes.
+3. Run `evercline` in another terminal to try changes.
 4. Run `npm run typecheck` and `npm run test:cli` before packaging. Watch mode rebuilds bundles; it does not run TypeScript checks or regenerate declarations.
 5. Run `npm --prefix apps/cli run unlink` when you no longer need the global link.
 
@@ -238,7 +238,7 @@ This generates shared TypeScript files under `apps/vscode/src/generated/` and `a
 
 ## Package
 
-The fork package is private and uses a `-legacy` version suffix. Build it from the repository root and create a local installable tarball:
+The package is private (not published to npm). Build it from the repository root and create a local installable tarball:
 
 ```bash
 npm run build:cli
@@ -246,7 +246,7 @@ npm --prefix apps/cli run package
 npm run verify:package
 ```
 
-Use the resulting `apps/cli/dist/cline-2.18.0-legacy.1.tgz` for installation or fork release assets. Upstream npm and Homebrew releases do not preserve this fork's harness.
+Use the resulting `apps/cli/dist/sonic-web-dev-evercline-1.0.0.tgz` for installation or release assets. Upstream npm and Homebrew releases do not preserve EverCline's harness.
 
 ## Architecture
 
@@ -276,14 +276,14 @@ The CLI uses [React Ink](https://github.com/vadimdemedes/ink) for its terminal U
 
 ## Configuration
 
-The CLI stores its data in `~/.cline/data/` by default:
+The CLI stores its data in `~/.evercline/data/` by default:
 
 - `globalState.json`: Global settings and state
 - `secrets.json`: API keys and secrets
 - `workspace/`: Workspace-specific state
 - `tasks/`: Task history and conversation data
 
-Override with the `--config` option or `CLINE_DIR` environment variable.
+Override with the `--config` option or `EVERCLINE_DIR` environment variable (`EVERCLINE_DATA_DIR` and `EVERCLINE_LOG_DIR` override the data and log subdirectories).
 
 ## Troubleshooting
 
@@ -302,7 +302,7 @@ npm run generate
 npm run build:cli
 ```
 
-### "command not found: cline"
+### "command not found: evercline"
 
 The CLI isn't linked globally. Run:
 
