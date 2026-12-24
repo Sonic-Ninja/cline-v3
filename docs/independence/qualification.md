@@ -22,7 +22,7 @@ Candidate: branch `implementation/evercline-independence` (see `VALIDATION.md` f
 | AT-16 | Stale approval correlation | Pass | Integration-base regression tests retained (ask/task identity correlation suites in the extension tests). |
 | AT-17 | MCP persistence | Pass | `verify:package` PASS lines: concurrent MCP updates preserve unrelated settings; reserved-name and malformed-settings rejection without overwrite/exposure. |
 | AT-18 | MCP reconnect/auth | Pass | Issue #4 fix retained; routing/auth recovery regression tests in the extension suite. |
-| AT-19 | CLI resume/exit | Pass | `verify:package` PASS lines: resume past historical failures; current failure exits 1; headless cancellation exits 130. |
+| AT-19 | CLI resume/exit | Pass | `verify:package` PASS lines: resume past historical failures; current failure exits 1; headless cancellation exits 130 on POSIX. On win32, Node's `child.kill("SIGINT")` force-terminates the child so the graceful 130 path is unobservable from the harness; the Windows job asserts forced-SIGINT termination without a completion report instead. |
 | AT-20 | Stalled streams | Pass | `verify:package` PASS lines: idle timeout before/after first chunk for SDK and CLI with durable diagnostics and manual resume (docs/legacy-streaming.md). |
 | AT-21 | SDK auto-retry | Pass | `verify:package` PASS "installed SDK keeps one prompt pending through automatic retry, one approved write, and final completion". |
 | AT-22 | Git/checkpoints | Pass | Extension suite checkpoint/git tests (disposable repositories) retained from the integration base and green (1,739 passing). |

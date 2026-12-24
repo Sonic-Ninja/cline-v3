@@ -88,7 +88,7 @@ server.on("connection", (socket) => { sockets.add(socket); socket.on("close", ()
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
 const baseUrl = `http://127.0.0.1:${server.address().port}/v1`
 
-async function cli(args, { expectedExitCode = 0, interruptWhen } = {}) {
+async function cli(args, { expectedExitCode = 0, expectedSignal, interruptWhen } = {}) {
 	return await new Promise((resolve, reject) => {
 		const child = spawn(process.execPath, [installedCli, ...args], {
 			cwd: workspace,
@@ -103,6 +103,7 @@ async function cli(args, { expectedExitCode = 0, interruptWhen } = {}) {
 		child.on("error", (error) => { clearTimeout(timer); reject(error) })
 		child.on("close", (code, signal) => {
 			clearTimeout(timer)
+			if (expectedSignal !== undefined && signal === expectedSignal) return resolve(output)
 			code === expectedExitCode ? resolve(output) : reject(new Error(`CLI exited ${signal ?? code}, expected ${expectedExitCode}: ${output}`))
 		})
 	})
@@ -221,10 +222,23 @@ try {
 
 	phase = "cli-cancel"
 	phaseCalls = 0
-	const interrupted = await cli(["task", "Wait until interrupted.", "--act", "--json", "--cwd", workspace, "--config", configDir, "--timeout", "30"], { expectedExitCode: 130, interruptWhen: cliCancellationStarted })
-	assert.match(interrupted, /SIGINT received/)
+	// On Windows, Node's child.kill("SIGINT") cannot deliver a catchable signal:
+	// it force-terminates the child (close reports signal SIGINT, no exit code),
+	// so the CLI's graceful 130 path is unobservable from this harness. Assert
+	// the platform-observable contract instead: the interrupted run terminates
+	// via the harness signal and never reports completion.
+	const win32Interrupt = process.platform === "win32"
+	const interrupted = await cli(
+		["task", "Wait until interrupted.", "--act", "--json", "--cwd", workspace, "--config", configDir, "--timeout", "30"],
+		{ expectedExitCode: 130, expectedSignal: win32Interrupt ? "SIGINT" : undefined, interruptWhen: cliCancellationStarted },
+	)
+	if (!win32Interrupt) assert.match(interrupted, /SIGINT received/)
 	assert.ok(!jsonEvents(interrupted).some((event) => event.ask === "completion_result"))
-	console.log("PASS: installed headless CLI cancellation exits 130 without reporting completion")
+	console.log(
+		win32Interrupt
+			? "PASS: installed headless CLI cancellation terminates without reporting completion (win32: forced SIGINT termination; graceful exit 130 verified on POSIX)"
+			: "PASS: installed headless CLI cancellation exits 130 without reporting completion",
+	)
 	assert.deepEqual(serverErrors, [], "All model requests must match the local fixture protocol")
 } catch (error) {
 	console.error(`Runtime phase: ${phase}; model requests: ${requests.length}`)
