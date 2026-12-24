@@ -1,7 +1,7 @@
 import { ClineMessage } from "@shared/ExtensionMessage"
 import type { Meta, StoryObj } from "@storybook/react-vite"
 import { useMemo } from "react"
-import { expect, userEvent, within } from "storybook/test"
+import { expect, within } from "storybook/test"
 import { createStorybookDecorator } from "@/config/StorybookDecorator"
 import ErrorRow from "./ErrorRow"
 
@@ -11,13 +11,6 @@ const createMockMessage = (overrides: Partial<ClineMessage> = {}): ClineMessage 
 	type: "say",
 	say: "error",
 	text: "An error occurred while processing your request.",
-	...overrides,
-})
-
-const createMockAuthState = (overrides: any = {}) => ({
-	clineUser: null,
-	activeOrganization: null,
-	isAuthenticated: false,
 	...overrides,
 })
 
@@ -31,17 +24,16 @@ const createMockExtensionState = (overrides: any = {}) => ({
 
 // Reusable decorators
 const createStoryDecorator =
-	(authOverrides: any = {}, extensionOverrides: any = {}) =>
+	(extensionOverrides: any = {}) =>
 	(Story: any) => {
 		const mockExtensionState = useMemo(
 			() => ({
 				state: { ...createMockExtensionState(extensionOverrides) },
-				auth: { ...createMockAuthState(authOverrides) },
 			}),
 			[],
 		)
 
-		return createStorybookDecorator(mockExtensionState.state, "p-4", mockExtensionState.auth)(Story)
+		return createStorybookDecorator(mockExtensionState.state, "p-4")(Story)
 	}
 
 const meta: Meta<typeof ErrorRow> = {
@@ -51,7 +43,7 @@ const meta: Meta<typeof ErrorRow> = {
 		docs: {
 			description: {
 				component:
-					"Displays different types of error messages in the chat interface, including API errors, credit limit errors, diff errors, and clineignore errors. Handles special error parsing for Cline provider errors and provides appropriate user actions.",
+					"Displays different types of error messages in the chat interface, including API errors, diff errors, and clineignore errors.",
 			},
 		},
 	},
@@ -120,171 +112,15 @@ export const ApiStreamingFailed: Story = {
 	},
 }
 
-// Cline-specific errors
-export const ClineBalanceError: Story = {
-	args: {
-		message: createMockMessage(),
-		errorType: "error",
-		apiRequestFailedMessage: JSON.stringify({
-			message: "Insufficient credits to complete this request.",
-			code: "insufficient_credits",
-			request_id: "req_123456789",
-			providerId: "cline",
-			details: {
-				current_balance: 0.5,
-				total_spent: 25.75,
-				total_promotions: 5.0,
-				message: "You have run out of credits. Please purchase more to continue.",
-				buy_credits_url: "https://app.example.bot/dashboard/account?tab=credits&redirect=true",
-			},
-		}),
-	},
-}
-
-export const ClineRateLimitError: Story = {
+export const RateLimitError: Story = {
 	args: {
 		message: createMockMessage(),
 		errorType: "error",
 		apiRequestFailedMessage: JSON.stringify({
 			message: "Rate limit exceeded. Please wait before making another request.",
 			request_id: "req_987654321",
-			providerId: "cline",
+			providerId: "openrouter",
 		}),
-	},
-}
-
-export const ClineSpendLimitDaily: Story = {
-	args: {
-		message: createMockMessage(),
-		errorType: "error",
-		apiRequestFailedMessage: JSON.stringify({
-			message: "$20.00 daily limit has been reached.",
-			status: 429,
-			code: "SPEND_LIMIT_EXCEEDED",
-			providerId: "cline",
-			details: {
-				code: "SPEND_LIMIT_EXCEEDED",
-				limit_scope: "user",
-				budget_period: "daily",
-				limit_usd: 20.0,
-				spent_usd: 20.5,
-				resets_at: new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString(),
-				message: "$20.00 daily limit has been reached.",
-			},
-		}),
-	},
-}
-
-export const ClineSpendLimitMonthly: Story = {
-	args: {
-		message: createMockMessage(),
-		errorType: "error",
-		apiRequestFailedMessage: JSON.stringify({
-			message: "$100.00 monthly limit has been reached.",
-			status: 429,
-			code: "SPEND_LIMIT_EXCEEDED",
-			providerId: "cline",
-			details: {
-				code: "SPEND_LIMIT_EXCEEDED",
-				limit_scope: "user",
-				budget_period: "monthly",
-				limit_usd: 100.0,
-				spent_usd: 103.22,
-				resets_at: null,
-				message: "$100.00 monthly limit has been reached.",
-			},
-		}),
-	},
-}
-
-export const ClineSpendLimitMinimal: Story = {
-	args: {
-		message: createMockMessage(),
-		errorType: "error",
-		apiRequestFailedMessage: JSON.stringify({
-			message: "Spend limit reached.",
-			status: 429,
-			code: "SPEND_LIMIT_EXCEEDED",
-			providerId: "cline",
-			details: {
-				code: "SPEND_LIMIT_EXCEEDED",
-				message: "Spend limit reached.",
-			},
-		}),
-	},
-}
-
-// Authentication-related errors with configurable scenarios
-export const AuthenticationErrors: Story = {
-	args: {
-		message: createMockMessage(),
-		errorType: "error",
-		apiRequestFailedMessage: JSON.stringify({
-			message: "Authentication failed. Please sign in to continue.",
-			code: "ERR_BAD_REQUEST",
-			request_id: "req_auth_123",
-			providerId: "cline",
-		}),
-	},
-	argTypes: {
-		apiRequestFailedMessage: {
-			control: { type: "text" },
-			description: "JSON string containing error details",
-		},
-	},
-	parameters: {
-		docs: {
-			description: {
-				story: "Interactive story for testing authentication-related errors. Configure the error message JSON to test different auth scenarios including signed in/out states.",
-			},
-		},
-	},
-}
-
-// Auth error when signed in (shows different UI)
-export const AuthErrorSignedIn: Story = {
-	...AuthenticationErrors,
-	decorators: [
-		createStoryDecorator({
-			clineUser: { id: "user123", email: "user@example.com" },
-			isAuthenticated: true,
-		}),
-	],
-	args: {
-		message: createMockMessage(),
-		errorType: "error",
-		apiRequestFailedMessage: JSON.stringify({
-			message: "Authentication failed. Please retry your request.",
-			request_id: "req_auth_456",
-			providerId: "anthropic",
-		}),
-	},
-}
-
-// Interactive tests
-export const InteractiveSignIn: Story = {
-	args: {
-		message: createMockMessage(),
-		errorType: "error",
-		apiRequestFailedMessage: JSON.stringify({
-			message: "Please sign in to access Cline services.",
-			code: "ERR_BAD_REQUEST",
-			request_id: "req_signin_test",
-			providerId: "cline",
-		}),
-	},
-	play: async ({ canvasElement }) => {
-		const canvas = within(canvasElement)
-
-		// Find the sign in button
-		const signInButton = canvas.getByRole("button", { name: /sign in to cline/i })
-		await expect(signInButton).toBeInTheDocument()
-
-		// Test button is clickable
-		await expect(signInButton).toBeEnabled()
-
-		// Click the button (this will trigger the mock handler)
-		await userEvent.click(signInButton)
 	},
 }
 
@@ -316,7 +152,7 @@ export const ErrorWithRequestId: Story = {
 		apiRequestFailedMessage: JSON.stringify({
 			message: "An unexpected error occurred while processing your request.",
 			request_id: "req_detailed_123456",
-			providerId: "cline",
+			providerId: "anthropic",
 		}),
 	},
 	play: async ({ canvasElement }) => {

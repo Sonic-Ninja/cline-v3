@@ -26,7 +26,7 @@
 		"Testing"
 	],
 	"keywords": [
-		"cline",
+		"evercline",
 		"claude",
 		"dev",
 		"mcp",
@@ -47,33 +47,24 @@
 	],
 	"main": "./dist/extension.js",
 	"contributes": {
-		"icons": {
-			"evercline-icon": {
-				"description": "cline",
-				"default": {
-					"fontPath": "assets/icons/cline-bot.woff",
-					"fontCharacter": "\\e900"
-				}
-			}
-		},
 		"walkthroughs": [
 			{
 				"id": "ClineWalkthrough",
-				"title": "Meet Cline, your new coding partner",
-				"description": "Cline codes like a developer because it thinks like one. Here are 5 ways to put it to work:",
+				"title": "Meet EverCline, your new coding partner",
+				"description": "EverCline codes like a developer because it thinks like one. Here are 5 ways to put it to work:",
 				"steps": [
 					{
 						"id": "welcome",
 						"title": "Start with a Goal, Not Just a Prompt",
-						"description": "Tell Cline what you want to achieve. It plans, asks, and then codes, like a true partner.",
+						"description": "Tell EverCline what you want to achieve. It plans, asks, and then codes, like a true partner.",
 						"media": {
 							"markdown": "walkthrough/step1.md"
 						}
 					},
 					{
 						"id": "learn",
-						"title": "Let Cline Learn Your Codebase",
-						"description": "Point Cline to your project. It builds understanding to make smart, context-aware changes.",
+						"title": "Let EverCline Learn Your Codebase",
+						"description": "Point EverCline to your project. It builds understanding to make smart, context-aware changes.",
 						"media": {
 							"markdown": "walkthrough/step2.md"
 						}
@@ -81,7 +72,7 @@
 					{
 						"id": "advanced-features",
 						"title": "Always Use the Best AI Models",
-						"description": "Cline empowers you with State-of-the-Art AI, connecting to top models (Anthropic, Gemini, OpenAI & more).",
+						"description": "EverCline empowers you with State-of-the-Art AI, connecting to top models (Anthropic, Gemini, OpenAI & more).",
 						"media": {
 							"markdown": "walkthrough/step3.md"
 						}
@@ -89,7 +80,7 @@
 					{
 						"id": "mcp",
 						"title": "Extend with Powerful Tools (MCP)",
-						"description": "Connect to databases, APIs, or discover new capabilities in the MCP Marketplace.",
+						"description": "Connect to databases, APIs, and new capabilities with MCP servers.",
 						"media": {
 							"markdown": "walkthrough/step4.md"
 						}
@@ -97,7 +88,7 @@
 					{
 						"id": "getting-started",
 						"title": "You're Always in Control",
-						"description": "Review Cline's plans and diffs. Approve changes before they happen. No surprises.",
+						"description": "Review EverCline's plans and diffs. Approve changes before they happen. No surprises.",
 						"media": {
 							"markdown": "walkthrough/step5.md"
 						},
@@ -144,11 +135,6 @@
 				"icon": "$(history)"
 			},
 			{
-				"command": "evercline.accountButtonClicked",
-				"title": "Account",
-				"icon": "$(account)"
-			},
-			{
 				"command": "evercline.settingsButtonClicked",
 				"title": "Settings",
 				"icon": "$(settings-gear)"
@@ -156,90 +142,93 @@
 			{
 				"command": "evercline.dev.createTestTasks",
 				"title": "Create Test Tasks",
-				"category": "Cline Legacy",
+				"category": "EverCline",
 				"when": "evercline.isDevMode"
 			},
 			{
 				"command": "evercline.dev.expireMcpOAuthTokens",
 				"title": "Expire MCP OAuth Tokens (for testing)",
-				"category": "Cline Legacy",
+				"category": "EverCline",
 				"when": "evercline.isDevMode"
 			},
 			{
 				"command": "evercline.addToChat",
-				"title": "Add to Cline",
-				"category": "Cline Legacy"
+				"title": "Add to EverCline",
+				"category": "EverCline"
 			},
 			{
 				"command": "evercline.addTerminalOutputToChat",
-				"title": "Add to Cline",
-				"category": "Cline Legacy"
+				"title": "Add to EverCline",
+				"category": "EverCline"
 			},
 			{
 				"command": "evercline.focusChatInput",
 				"title": "Jump to Chat Input",
-				"category": "Cline Legacy"
+				"category": "EverCline"
 			},
 			{
 				"command": "evercline.generateGitCommitMessage",
-				"title": "Generate Commit Message with Cline",
-				"category": "Cline Legacy",
-				"icon": "$(evercline-icon)"
+				"title": "Generate Commit Message with EverCline",
+				"category": "EverCline",
+				"icon": {
+					"light": "assets/icons/icon-light.svg",
+					"dark": "assets/icons/icon-dark.svg"
+				}
 			},
 			{
 				"command": "evercline.abortGitCommitMessage",
-				"title": "Generate Commit Message with Cline - Stop",
-				"category": "Cline Legacy",
+				"title": "Generate Commit Message with EverCline - Stop",
+				"category": "EverCline",
 				"icon": "$(debug-stop)"
 			},
 			{
 				"command": "evercline.explainCode",
-				"title": "Explain with Cline",
-				"category": "Cline Legacy"
+				"title": "Explain with EverCline",
+				"category": "EverCline"
 			},
 			{
 				"command": "evercline.improveCode",
-				"title": "Improve with Cline",
-				"category": "Cline Legacy"
+				"title": "Improve with EverCline",
+				"category": "EverCline"
 			},
 			{
 				"command": "evercline.jupyterGenerateCell",
-				"title": "Generate Jupyter Cell with Cline",
-				"category": "Cline Legacy",
+				"title": "Generate Jupyter Cell with EverCline",
+				"category": "EverCline",
 				"icon": "$(sparkle)"
 			},
 			{
 				"command": "evercline.jupyterExplainCell",
-				"title": "Explain Jupyter Cell with Cline",
-				"category": "Cline Legacy",
+				"title": "Explain Jupyter Cell with EverCline",
+				"category": "EverCline",
 				"icon": "$(question)"
 			},
 			{
 				"command": "evercline.jupyterImproveCell",
-				"title": "Improve Jupyter Cell with Cline",
-				"category": "Cline Legacy",
+				"title": "Improve Jupyter Cell with EverCline",
+				"category": "EverCline",
 				"icon": "$(lightbulb)"
 			},
 			{
 				"command": "evercline.openWalkthrough",
 				"title": "Open Walkthrough",
-				"category": "Cline Legacy"
+				"category": "EverCline"
 			},
 			{
 				"command": "evercline.reconstructTaskHistory",
 				"title": "Reconstruct Task History",
-				"category": "Cline Legacy"
+				"category": "EverCline"
 			},
 			{
 				"command": "evercline.reviewComment.reply",
 				"title": "Reply",
-				"category": "Cline Legacy",
+				"category": "EverCline",
 				"enablement": "!commentIsEmpty"
 			},
 			{
 				"command": "evercline.reviewComment.addToChat",
-				"title": "Add to Cline Chat",
-				"category": "Cline Legacy",
+				"title": "Add to EverCline Chat",
+				"category": "EverCline",
 				"icon": "$(link-external)"
 			}
 		],
@@ -285,11 +274,6 @@
 				{
 					"command": "evercline.historyButtonClicked",
 					"group": "navigation@3",
-					"when": "view == evercline.SidebarProvider"
-				},
-				{
-					"command": "evercline.accountButtonClicked",
-					"group": "navigation@5",
 					"when": "view == evercline.SidebarProvider"
 				},
 				{
@@ -372,7 +356,7 @@
 			]
 		},
 		"configuration": {
-			"title": "Cline",
+			"title": "EverCline",
 			"properties": {}
 		}
 	},

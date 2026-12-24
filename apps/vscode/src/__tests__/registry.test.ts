@@ -27,7 +27,6 @@ describe("legacy extension contribution identity", () => {
 
 	it("keeps auxiliary editor contributions inside the fork identity", () => {
 		assert.equal(ExtensionRegistryInfo.id, `${publisher}.${name}`)
-		assert.ok(Object.hasOwn(contributes.icons, ExtensionRegistryInfo.icon))
 		for (const menu of contributes.menus["comments/commentThread/context"]) {
 			assert.equal(menu.when, `commentController == ${ExtensionRegistryInfo.commentController}`)
 		}

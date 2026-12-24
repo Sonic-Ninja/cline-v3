@@ -14,7 +14,6 @@ const ClineCommands = {
 	McpButton: prefix + ".mcpButtonClicked",
 	SettingsButton: prefix + ".settingsButtonClicked",
 	HistoryButton: prefix + ".historyButtonClicked",
-	AccountButton: prefix + ".accountButtonClicked",
 	WorktreesButton: prefix + ".worktreesButtonClicked",
 	TerminalOutput: prefix + ".addTerminalOutputToChat",
 	AddToChat: prefix + ".addToChat",
@@ -60,7 +59,8 @@ export const ExtensionRegistryInfo = {
 		IsGeneratingCommit: prefix + ".isGeneratingCommit",
 	},
 	commentController: prefix + "-ai-review",
-	icon: prefix + "-icon",
+	// Built-in codicon used for EverCline-owned terminals (no custom icon font is contributed)
+	icon: "robot",
 }
 
 export interface HostInfo {
