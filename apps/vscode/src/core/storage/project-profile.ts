@@ -50,6 +50,52 @@ const REQUEST_METADATA_ALLOWED = /[^a-zA-Z0-9\s:_@$#=/+,\-.]/g
 
 const VALID_MODEL_KEYS = new Set<string>(ApiHandlerSettingsKeys)
 
+/**
+ * Runtime type expectations for model setting values.
+ * ApiHandlerOptionSettings is a compile-time type only (defaults are mostly
+ * `undefined`), so values arriving from project.json must be checked here.
+ * Keys not classified below are expected to be strings (the vast majority).
+ * A mismatched value is dropped so the existing (global) setting stays effective.
+ */
+const NUMBER_MODEL_KEYS = new Set<string>([
+	"fireworksModelMaxCompletionTokens",
+	"fireworksModelMaxTokens",
+	"requestTimeoutMs",
+	"planModeThinkingBudgetTokens",
+	"actModeThinkingBudgetTokens",
+])
+const BOOLEAN_MODEL_KEYS = new Set<string>([
+	"liteLlmUsePromptCache",
+	"awsUseCrossRegionInference",
+	"awsUseGlobalInference",
+	"awsBedrockUsePromptCache",
+	"awsUseProfile",
+	"azureIdentity",
+	"sapAiCoreUseOrchestrationMode",
+	"enableParallelToolCalling",
+	"planModeAwsBedrockCustomSelected",
+	"actModeAwsBedrockCustomSelected",
+])
+
+/** Keys whose values are plain objects (ModelInfo, header maps, model selectors). */
+function isObjectModelKey(key: string): boolean {
+	return key === "openAiHeaders" || key.endsWith("ModelInfo") || key.endsWith("VsCodeLmModelSelector")
+}
+
+/** Check a model setting value against the runtime type expected for its key. */
+function isValidModelValue(key: string, value: unknown): boolean {
+	if (NUMBER_MODEL_KEYS.has(key)) {
+		return typeof value === "number" && Number.isFinite(value)
+	}
+	if (BOOLEAN_MODEL_KEYS.has(key)) {
+		return typeof value === "boolean"
+	}
+	if (isObjectModelKey(key)) {
+		return typeof value === "object" && value !== null && !Array.isArray(value)
+	}
+	return typeof value === "string"
+}
+
 /** Absolute path of the project profile file for a workspace. */
 export function getProjectProfilePath(workspacePath: string): string {
 	return path.join(workspacePath, PROJECT_PROFILE_DIR, PROJECT_PROFILE_FILENAME)
@@ -104,6 +150,12 @@ export function validateProjectProfile(raw: unknown, source: string): ProjectPro
 					continue
 				}
 				if (value === undefined || value === null) {
+					continue
+				}
+				if (!isValidModelValue(key, value)) {
+					Logger.warn(
+						`[ProjectProfile] ${source}: model.${key} has an invalid value type (${Array.isArray(value) ? "array" : typeof value}); ignoring`,
+					)
 					continue
 				}
 				model[key] = value

@@ -115,6 +115,8 @@ export class StateManager {
 	private readonly PERSISTENCE_DELAY_MS = 500
 	private taskHistoryWatcher: FSWatcher | null = null
 	private projectProfileWatcher: FSWatcher | null = null
+	/** Monotonic counter used to discard stale async project-profile reloads. */
+	private projectProfileLoadGeneration = 0
 	private agentConfigLoader?: AgentConfigLoader
 
 	// Callback for persistence errors
@@ -624,9 +626,19 @@ export class StateManager {
 			})
 
 			const syncProjectProfileFromDisk = async () => {
+				// Tag each reload so a slow read can't clobber the result of a
+				// newer event (e.g. stale "change" completing after "unlink").
+				const generation = ++this.projectProfileLoadGeneration
 				try {
-					this.projectProfileCache = await loadProjectProfile(workspacePath)
-					await this.onSyncExternalChange?.()
+					const profile = await loadProjectProfile(workspacePath)
+					if (generation !== this.projectProfileLoadGeneration) {
+						return
+					}
+					const changed = JSON.stringify(profile) !== JSON.stringify(this.projectProfileCache)
+					this.projectProfileCache = profile
+					if (changed) {
+						await this.onSyncExternalChange?.()
+					}
 				} catch (err) {
 					Logger.error("[StateManager] Failed to reload project profile on change:", err)
 				}
@@ -636,9 +648,13 @@ export class StateManager {
 				.on("add", () => syncProjectProfileFromDisk())
 				.on("change", () => syncProjectProfileFromDisk())
 				.on("unlink", async () => {
+					this.projectProfileLoadGeneration++
 					this.projectProfileCache = undefined
 					await this.onSyncExternalChange?.()
 				})
+				// Reconcile once the initial scan completes: catches edits made
+				// between the initial loadProjectProfile() and watcher readiness.
+				.on("ready", () => syncProjectProfileFromDisk())
 				.on("error", (error) => Logger.error("[StateManager] ProjectProfile watcher error:", error))
 		} catch (err) {
 			Logger.error("[StateManager] Failed to set up project profile watcher:", err)

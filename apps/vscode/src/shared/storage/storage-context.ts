@@ -53,7 +53,12 @@ export interface StorageContextOptions {
 
 	/**
 	 * The workspace/project directory path. Used to compute a hash-based
-	 * workspace storage subdirectory. Defaults to process.cwd().
+	 * workspace storage subdirectory and to locate `.evercline/project.json`.
+	 *
+	 * Defaults to process.cwd(), which is correct for the CLI (invoked from the
+	 * project directory). Hosts whose cwd is NOT the user's workspace (VSCode,
+	 * standalone cline-core) should pass this explicitly — otherwise workspace
+	 * state and the project profile may be resolved against the wrong directory.
 	 */
 	workspacePath?: string
 

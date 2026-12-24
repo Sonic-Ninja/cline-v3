@@ -149,6 +149,14 @@ export class Controller {
 				Logger.error("[Controller] Storage persistence failed (will retry):", error)
 			},
 			onSyncExternalChange: async () => {
+				// Rebuild the active task's API handler so external config changes
+				// (e.g. a project-profile edit reloaded by the watcher) take effect
+				// on the next request instead of only after a new task starts.
+				if (this.task) {
+					const apiConfiguration = this.stateManager.getApiConfiguration()
+					const currentMode = this.stateManager.getGlobalSettingsKey("mode")
+					this.task.api = buildApiHandler({ ...apiConfiguration, ulid: this.task.ulid }, currentMode)
+				}
 				await this.postStateToWebview()
 			},
 		})

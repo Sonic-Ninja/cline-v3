@@ -52,6 +52,44 @@ describe("project-profile", () => {
 			profile!.model!.awsRegion!.should.equal("us-east-1")
 		})
 
+		it("should drop model values whose type does not match the setting", () => {
+			const profile = validateProjectProfile(
+				{
+					model: {
+						awsRegion: 42, // must be string
+						awsUseCrossRegionInference: "yes", // must be boolean
+						requestTimeoutMs: "5000", // must be number
+						planModeApiModelId: ["not", "a", "string"], // must be string
+						actModeApiProvider: "bedrock", // valid string
+					},
+				},
+				"test",
+			)
+			should(profile).not.be.undefined()
+			should(profile!.model!.awsRegion).be.undefined()
+			should(profile!.model!.awsUseCrossRegionInference).be.undefined()
+			should(profile!.model!.requestTimeoutMs).be.undefined()
+			should(profile!.model!.planModeApiModelId).be.undefined()
+			profile!.model!.actModeApiProvider!.should.equal("bedrock")
+		})
+
+		it("should accept correctly typed boolean/number/object model values", () => {
+			const profile = validateProjectProfile(
+				{
+					model: {
+						awsUseCrossRegionInference: true,
+						requestTimeoutMs: 5000,
+						openAiHeaders: { "x-team": "core" },
+					},
+				},
+				"test",
+			)
+			should(profile).not.be.undefined()
+			profile!.model!.awsUseCrossRegionInference!.should.equal(true)
+			profile!.model!.requestTimeoutMs!.should.equal(5000)
+			profile!.model!.openAiHeaders!.should.deepEqual({ "x-team": "core" })
+		})
+
 		it("should reject secret keys in the model section", () => {
 			const profile = validateProjectProfile({ model: { awsAccessKey: "AKIA...", awsRegion: "us-east-1" } }, "test")
 			should(profile).not.be.undefined()

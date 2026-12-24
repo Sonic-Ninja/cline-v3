@@ -220,6 +220,9 @@ export function filterEnabledSkills(skills: SkillMetadata[], toggleState: SkillT
 	return skills.filter((skill) => {
 		// Project profile whitelist: when present, only listed GLOBAL skills load.
 		// Project-local skills are never restricted by the whitelist.
+		// (Also applied pre-dedup in discoverAvailableSkills so an excluded
+		// global skill can't shadow a same-named project skill; kept here as a
+		// safety net for direct callers.)
 		if (globalWhitelist && skill.source === "global" && !globalWhitelist.has(skill.name)) {
 			return false
 		}
@@ -240,7 +243,15 @@ export function filterEnabledSkills(skills: SkillMetadata[], toggleState: SkillT
 
 export async function discoverAvailableSkills(cwd: string, toggleState: SkillToggleState = {}): Promise<SkillMetadata[]> {
 	const allSkills = await discoverSkills(cwd, toggleState.remoteSkillEntries)
-	return filterEnabledSkills(getAvailableSkills(allSkills), toggleState)
+	// Apply the project-profile whitelist to GLOBAL skills BEFORE duplicate
+	// resolution: otherwise an excluded global skill would win the name
+	// collision in getAvailableSkills and then be filtered out, dropping a
+	// same-named project skill that should have remained available.
+	const globalWhitelist = toggleState.globalSkillsWhitelist ? new Set(toggleState.globalSkillsWhitelist) : undefined
+	const whitelistedSkills = globalWhitelist
+		? allSkills.filter((skill) => skill.source !== "global" || globalWhitelist.has(skill.name))
+		: allSkills
+	return filterEnabledSkills(getAvailableSkills(whitelistedSkills), toggleState)
 }
 
 /**

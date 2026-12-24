@@ -103,7 +103,11 @@ no per-surface code.
 
 - Projects can pin model/provider/region in git; the webview settings UI shows
   effective values (profile wins silently in v1 — no editor UI, by decision).
-- Secrets can never leak through the committed file (validated at load).
+- Known secret keys (API keys, tokens — anything in `SecretKeys`) are rejected
+  at load, so the committed file cannot override the local secrets store. This
+  does not prevent a user from pasting a sensitive value into a non-secret
+  string field; `.evercline/project.json` is committed code and should be
+  reviewed like any other file.
 - Whitelists give projects deterministic prompt composition from global
   skills/rules.
 - Bedrock usage is queryable per project:

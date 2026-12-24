@@ -335,9 +335,18 @@ export class AwsBedrockHandler implements ApiHandler {
 	 * Returns undefined when no project identity is configured.
 	 */
 	private getRequestMetadata(): Record<string, string> | undefined {
-		const meta: Record<string, string> = { ...(this.options.projectMeta ?? {}) }
+		// Insert attribution fields first: sanitizeRequestMetadata keeps the
+		// earliest entries when the 16-pair Bedrock limit is hit, so taskUlid
+		// (and projectId, inserted first by buildProjectRequestMetadata) can
+		// never be displaced by free-form projectMeta keys.
+		const meta: Record<string, string> = {}
 		if (this.options.ulid) {
 			meta.taskUlid = this.options.ulid
+		}
+		for (const [key, value] of Object.entries(this.options.projectMeta ?? {})) {
+			if (key !== "taskUlid" || !this.options.ulid) {
+				meta[key] = value
+			}
 		}
 		return buildProjectRequestMetadata(this.options.projectId, meta)
 	}
@@ -349,7 +358,13 @@ export class AwsBedrockHandler implements ApiHandler {
 	 */
 	private getUserAgentAppId(): string {
 		const base = `cline#${ExtensionRegistryInfo.version}`
-		return this.options.projectId ? `${base}#${this.options.projectId}` : base
+		if (!this.options.projectId) {
+			return base
+		}
+		// AWS caps userAgentAppId at 50 chars and expects a restricted charset;
+		// projectId comes from a committed file, so sanitize defensively.
+		const projectId = this.options.projectId.replace(/[^a-zA-Z0-9._\-/]/g, "_")
+		return `${base}#${projectId}`.slice(0, 50)
 	}
 
 	/**
