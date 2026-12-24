@@ -218,13 +218,15 @@ try {
 	const retryTask = retryTranscripts.find(({ transcript }) => transcript[0]?.text === retryPromptText)
 	assert.ok(retryTask, "Automatic retry must preserve the original task transcript")
 	// MessageStateHandler emits the final ask before its atomic disk save
-	// finishes. Await the durable condition rather than inspecting an older snapshot.
-	const persistenceDeadline = Date.now() + 5000
+	// finishes. Await the durable condition rather than inspecting an older
+	// snapshot. The window is a harness tolerance, not a product contract:
+	// slow CI disks (notably windows-2025 runners) have exceeded 5 seconds.
+	const persistenceDeadline = Date.now() + 30_000
 	let retryTranscript
 	while (true) {
 		retryTranscript = JSON.parse(await readFile(retryTask.file, "utf8"))
 		if (retryTranscript.some((message) => message.ask === "completion_result")) break
-		assert.ok(Date.now() < persistenceDeadline, "The final completion ask must become durable within five seconds")
+		assert.ok(Date.now() < persistenceDeadline, "The final completion ask must become durable within thirty seconds")
 		await new Promise((resolve) => setTimeout(resolve, 25))
 	}
 	assert.ok(retryTranscript.some((message) => message.say === "error_retry" && JSON.parse(message.text).attempt === 1), "The canonical core must record a real automatic retry")
