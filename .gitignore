@@ -7,6 +7,9 @@ tmp
 .vscode-test/
 *.vsix
 
+# Local dev/test extension builds (make build-dev)
+releases/dev/
+
 .DS_Store
 .idea
 .husky/_/
