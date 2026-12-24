@@ -1,8 +1,8 @@
 import * as fs from "fs/promises"
-import * as os from "os"
 import * as path from "path"
 import { Environment, type EnvironmentConfig } from "./shared/config-types"
 import { Logger } from "./shared/services/Logger"
+import { resolveEverClineDir } from "./shared/storage/evercline-paths"
 
 export { Environment, type EnvironmentConfig }
 
@@ -125,10 +125,10 @@ class ClineEndpoint {
 
 	/**
 	 * Returns the path to the endpoints.json configuration file.
-	 * Located at ~/.cline/endpoints.json
+	 * Located in the EverCline home directory (EVERCLINE_DIR or ~/.evercline).
 	 */
 	private static getEndpointsFilePath(): string {
-		return path.join(os.homedir(), ".cline", "endpoints.json")
+		return path.join(resolveEverClineDir(), "endpoints.json")
 	}
 
 	/**

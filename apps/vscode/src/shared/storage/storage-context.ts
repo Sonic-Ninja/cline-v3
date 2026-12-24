@@ -1,8 +1,8 @@
 import fsSync from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { ClineFileStorage } from "./ClineFileStorage"
 import { ClineMemento } from "./ClineStorage"
+import { resolveEverClineDir } from "./evercline-paths"
 
 /**
  * The storage backend context object used by StateManager and other components.
@@ -40,7 +40,8 @@ export interface StorageContext {
 
 export interface StorageContextOptions {
 	/**
-	 * Override the Cline home directory. Defaults to CLINE_DIR env var or ~/.cline.
+	 * Override the EverCline home directory. Defaults to the EVERCLINE_DIR env
+	 * var or ~/.evercline (see shared/storage/evercline-paths.ts).
 	 */
 	clineDir?: string
 
@@ -92,7 +93,10 @@ function hashString(str: string): string {
  * @returns A StorageContext ready for use by StateManager
  */
 export function createStorageContext(opts: StorageContextOptions = {}): StorageContext {
-	const clineDir = opts.clineDir || process.env.CLINE_DIR || path.join(os.homedir(), ".cline")
+	// EverCline data separation (EC-04.1): explicit override > EVERCLINE_DIR >
+	// ~/.evercline. The legacy CLINE_DIR variable is deliberately not honored so
+	// EverCline and official Cline never silently share a store.
+	const clineDir = resolveEverClineDir(opts.clineDir)
 	const dataDir = path.join(clineDir, SETTINGS_SUBFOLDER)
 
 	// Resolve workspace storage directory

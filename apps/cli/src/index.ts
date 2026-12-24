@@ -903,6 +903,48 @@ program
 	.action(() => printInfo(`EverCline CLI version: ${CLI_VERSION}`))
 
 program
+	.command("migrate")
+	.description("Import existing Cline data (default ~/.cline) into EverCline by copying. Never modifies the source.")
+	.option("--from <path>", "Source Cline directory to import from (default: ~/.cline)")
+	.option("--to <path>", "Destination EverCline directory (default: ~/.evercline)")
+	.option("--apply", "Perform the import. Without this flag, a dry-run preview is shown and nothing is written.")
+	.action(async (options) => {
+		const { planMigration, executeMigration } = await import("./utils/migrate")
+		if (!options.apply) {
+			const plan = planMigration(options.from, options.to)
+			if (!plan.sourceExists) {
+				printWarning(`Source directory not found: ${plan.sourceDir}`)
+				exit(1)
+			}
+			const copies = plan.entries.filter((e) => e.action === "copy").length
+			const conflicts = plan.entries.filter((e) => e.action === "conflict-skip").length
+			const symlinks = plan.entries.filter((e) => e.action === "symlink-skip").length
+			printInfo(`Preview (nothing written): ${plan.sourceDir} -> ${plan.destinationDir}`)
+			printInfo(`  would copy: ${copies} file(s)`)
+			printInfo(`  conflicts (existing destination files, will be skipped): ${conflicts}`)
+			printInfo(`  symlinks skipped for safety: ${symlinks}`)
+			printInfo("Run again with --apply to perform the copy-based import.")
+			return
+		}
+		const result = executeMigration(options.from, options.to)
+		if (!result.sourceExists) {
+			printWarning(`Source directory not found: ${result.sourceDir}`)
+			exit(1)
+		}
+		printInfo(`Imported ${result.copied} file(s) from ${result.sourceDir} to ${result.destinationDir}`)
+		if (result.conflicts > 0) {
+			printInfo(`Skipped ${result.conflicts} existing destination file(s) (never overwritten).`)
+		}
+		if (result.skippedSymlinks > 0) {
+			printInfo(`Skipped ${result.skippedSymlinks} symlink(s) for safety.`)
+		}
+		if (result.manifestPath) {
+			printInfo(`Import manifest: ${result.manifestPath}`)
+		}
+		printInfo("Note: API keys from another extension's SecretStorage cannot be read; re-enter them in EverCline if needed.")
+	})
+
+program
 	.command("update")
 	.description("Check for updates and install if available")
 	.option("-v, --verbose", "Show verbose output")

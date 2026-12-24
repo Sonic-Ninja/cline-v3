@@ -4,11 +4,11 @@
  */
 
 import { fileURLToPath } from "node:url"
-import os from "os"
 import path from "path"
 import { ExtensionRegistryInfo } from "@/registry"
 import { ClineExtensionContext } from "@/shared/cline"
 import type { ClineMemento } from "@/shared/storage/ClineStorage"
+import { resolveEverClineDir } from "@/shared/storage/evercline-paths"
 import { createStorageContext, type StorageContext } from "@/shared/storage/storage-context"
 import { EnvironmentVariableCollection, ExtensionKind, ExtensionMode, readJson, URI } from "./vscode-shim"
 
@@ -99,7 +99,9 @@ export interface CliContextResult {
  * expect the VSCode ExtensionContext shape.
  */
 export function initializeCliContext(config: CliContextConfig = {}): CliContextResult {
-	const CLINE_DIR = config.clineDir || process.env.CLINE_DIR || path.join(os.homedir(), ".cline")
+	// EverCline data separation (EC-04.1): explicit --config > EVERCLINE_DIR >
+	// ~/.evercline. The legacy CLINE_DIR variable is deliberately not honored.
+	const CLINE_DIR = resolveEverClineDir(config.clineDir)
 
 	// Create the shared StorageContext — this owns all ClineFileStorage instances.
 	// CLI, JetBrains, and VSCode all share this same file-backed implementation.

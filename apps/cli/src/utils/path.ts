@@ -1,11 +1,14 @@
 import { execFileSync } from "node:child_process"
-import os from "node:os"
 import path from "node:path"
 import { rgPath } from "@vscode/ripgrep"
+import { resolveEverClineDir } from "@/shared/storage/evercline-paths"
 
-const data = process.env.CLINE_DATA_DIR ?? path.join(os.homedir(), ".cline", "data")
+// EverCline data separation (EC-04.1): the CLI's data/log directories live
+// under the EverCline home (explicit > EVERCLINE_DIR > ~/.evercline).
+// EVERCLINE_DATA_DIR / EVERCLINE_LOG_DIR allow targeted overrides.
+const data = process.env.EVERCLINE_DATA_DIR ?? path.join(resolveEverClineDir(), "data")
 
-const log = process.env.CLINE_LOG_DIR ?? path.join(data, "logs")
+const log = process.env.EVERCLINE_LOG_DIR ?? path.join(data, "logs")
 
 export const CLINE_CLI_DIR = {
 	data,
