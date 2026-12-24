@@ -49,6 +49,8 @@ export const DEFAULT_API_PROVIDER = "openrouter" as ApiProvider
 
 export interface ApiHandlerOptions extends Partial<ApiHandlerSettings> {
 	ulid?: string // Used to identify the task in API requests
+	projectId?: string // Project identifier from <workspace>/.evercline/project.json, used for per-project usage attribution
+	projectMeta?: Record<string, string> // Free-form project metadata attached to provider requests that support it (e.g. Bedrock requestMetadata)
 	onRetryAttempt?: (attempt: number, maxRetries: number, delay: number, error: any) => void // Callback function
 }
 

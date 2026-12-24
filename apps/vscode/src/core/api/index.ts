@@ -104,6 +104,9 @@ function createHandlerForProvider(
 		case "bedrock":
 			return new AwsBedrockHandler({
 				onRetryAttempt: options.onRetryAttempt,
+				projectId: options.projectId,
+				projectMeta: options.projectMeta,
+				ulid: options.ulid,
 				apiModelId: mode === "plan" ? options.planModeApiModelId : options.actModeApiModelId,
 				awsAccessKey: options.awsAccessKey,
 				awsSecretKey: options.awsSecretKey,

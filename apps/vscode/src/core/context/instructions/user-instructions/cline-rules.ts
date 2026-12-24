@@ -18,19 +18,44 @@ import { Logger } from "@/shared/services/Logger"
 import { parseYamlFrontmatter } from "./frontmatter"
 import { evaluateRuleConditionals, type RuleEvaluationContext } from "./rule-conditionals"
 
+/**
+ * Returns true when a rule file matches an entry in the project profile's rules whitelist.
+ * Whitelist entries may be bare names ("network") or filenames ("network.md").
+ */
+const ruleMatchesWhitelist = (ruleFilePath: string, whitelist: string[]): boolean => {
+	const fileName = path.basename(ruleFilePath)
+	const baseName = fileName.replace(/\.(md|txt)$/i, "")
+	return whitelist.some((entry) => {
+		const normalized = entry.replace(/\.(md|txt)$/i, "")
+		return normalized === baseName || entry === fileName
+	})
+}
+
 export const getGlobalClineRules = async (
 	globalClineRulesFilePath: string,
 	toggles: ClineRulesToggles,
-	opts?: { evaluationContext?: RuleEvaluationContext },
+	opts?: {
+		evaluationContext?: RuleEvaluationContext
+		/**
+		 * Project profile whitelist of GLOBAL rule names (from .evercline/project.json).
+		 * When defined, only listed global rules load. Workspace-local rules are unaffected.
+		 */
+		globalRulesWhitelist?: string[]
+	},
 ): Promise<RuleLoadResultWithInstructions> => {
 	let combinedContent = ""
 	const activatedConditionalRules: ActivatedConditionalRule[] = []
+	const whitelist = opts?.globalRulesWhitelist
 
 	// 1. Get file-based rules
 	if (await fileExistsAtPath(globalClineRulesFilePath)) {
 		if (await isDirectory(globalClineRulesFilePath)) {
 			try {
-				const rulesFilePaths = await readDirectory(globalClineRulesFilePath)
+				let rulesFilePaths = await readDirectory(globalClineRulesFilePath)
+				// Apply project profile whitelist: only listed global rules load
+				if (whitelist) {
+					rulesFilePaths = rulesFilePaths.filter((rulePath) => ruleMatchesWhitelist(rulePath, whitelist))
+				}
 				// Note: ruleNamePrefix explicitly set to "global" for clarity (matches the default)
 				const rulesFilesTotal = await getRuleFilesTotalContentWithMetadata(
 					rulesFilePaths,
@@ -56,7 +81,10 @@ export const getGlobalClineRules = async (
 	// 2. Append remote config rules
 	const stateManager = StateManager.get()
 	const remoteConfigSettings = stateManager.getRemoteConfigSettings()
-	const remoteRules = remoteConfigSettings.remoteGlobalRules || []
+	let remoteRules = remoteConfigSettings.remoteGlobalRules || []
+	if (whitelist) {
+		remoteRules = remoteRules.filter((rule) => ruleMatchesWhitelist(rule.name, whitelist))
+	}
 	const remoteToggles = stateManager.getGlobalStateKey("remoteRulesToggles") || {}
 	const remoteResult = getRemoteRulesTotalContentWithMetadata(remoteRules, remoteToggles, {
 		evaluationContext: opts?.evaluationContext,

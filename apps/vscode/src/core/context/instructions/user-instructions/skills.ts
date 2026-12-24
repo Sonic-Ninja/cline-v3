@@ -23,6 +23,12 @@ export interface SkillToggleState {
 	localSkillsToggles?: Record<string, boolean>
 	remoteSkillsToggles?: Record<string, boolean>
 	remoteSkillEntries?: GlobalInstructionsFile[]
+	/**
+	 * Project profile whitelist of GLOBAL skill names (from .evercline/project.json).
+	 * When defined, only global-source skills whose name is in this list are available.
+	 * Project-local skills are unaffected. When undefined, all global skills follow toggles.
+	 */
+	globalSkillsWhitelist?: string[]
 }
 
 /**
@@ -206,11 +212,18 @@ export function filterEnabledSkills(skills: SkillMetadata[], toggleState: SkillT
 	const globalSkillsToggles = toggleState.globalSkillsToggles ?? {}
 	const localSkillsToggles = toggleState.localSkillsToggles ?? {}
 	const remoteSkillsToggles = toggleState.remoteSkillsToggles ?? {}
+	const globalWhitelist = toggleState.globalSkillsWhitelist ? new Set(toggleState.globalSkillsWhitelist) : undefined
 	const remoteSkillMap = new Map(
 		parseRemoteSkillEntries(toggleState.remoteSkillEntries || []).map((entry) => [entry.name, entry]),
 	)
 
 	return skills.filter((skill) => {
+		// Project profile whitelist: when present, only listed GLOBAL skills load.
+		// Project-local skills are never restricted by the whitelist.
+		if (globalWhitelist && skill.source === "global" && !globalWhitelist.has(skill.name)) {
+			return false
+		}
+
 		if (skill.path.startsWith("remote:")) {
 			const name = skill.path.replace("remote:", "")
 			const entry = remoteSkillMap.get(name)

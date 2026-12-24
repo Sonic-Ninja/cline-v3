@@ -2016,7 +2016,10 @@ export class Task {
 		})
 
 		const globalClineRulesFilePath = await ensureRulesDirectoryExists()
-		const globalRules = await getGlobalClineRules(globalClineRulesFilePath, globalToggles, { evaluationContext })
+		const globalRules = await getGlobalClineRules(globalClineRulesFilePath, globalToggles, {
+			evaluationContext,
+			globalRulesWhitelist: this.stateManager.getProjectProfile()?.rules,
+		})
 		let globalClineRulesFileInstructions = globalRules.instructions
 
 		// Inject Lazy Teammate Mode rules if enabled
@@ -2062,6 +2065,7 @@ export class Task {
 			globalSkillsToggles: this.stateManager.getGlobalSettingsKey("globalSkillsToggles") ?? {},
 			localSkillsToggles: this.stateManager.getWorkspaceStateKey("localSkillsToggles") ?? {},
 			remoteSkillsToggles: this.stateManager.getGlobalStateKey("remoteSkillsToggles") ?? {},
+			globalSkillsWhitelist: this.stateManager.getProjectProfile()?.skills,
 		})
 
 		// Snapshot editor tabs so prompt tools can decide whether to include

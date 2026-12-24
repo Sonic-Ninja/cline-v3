@@ -342,6 +342,7 @@ export class SubagentRunner {
 				globalSkillsToggles: this.baseConfig.services.stateManager.getGlobalSettingsKey("globalSkillsToggles") ?? {},
 				localSkillsToggles: this.baseConfig.services.stateManager.getWorkspaceStateKey("localSkillsToggles") ?? {},
 				remoteSkillsToggles: this.baseConfig.services.stateManager.getGlobalStateKey("remoteSkillsToggles") ?? {},
+				globalSkillsWhitelist: this.baseConfig.services.stateManager.getProjectProfile()?.skills,
 			})
 			const configuredSkillNames = this.agent.getConfiguredSkills()
 			const skills =

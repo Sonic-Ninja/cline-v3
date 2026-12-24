@@ -119,6 +119,7 @@ function createTaskConfig(
 				getRemoteConfigSettings: () => ({
 					remoteGlobalSkills: options.remoteGlobalSkills ?? [],
 				}),
+				getProjectProfile: () => undefined,
 				getApiConfiguration: () => ({
 					actModeApiProvider: "anthropic",
 					planModeApiProvider: "anthropic",

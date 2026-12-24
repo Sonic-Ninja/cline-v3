@@ -1373,4 +1373,106 @@ describe("AwsBedrockHandler", () => {
 			formatted[0].content?.should.have.length(0)
 		})
 	})
+
+	describe("project usage attribution (requestMetadata / userAgentAppId)", () => {
+		it("should return undefined requestMetadata when no project identity is configured", () => {
+			const h = new AwsBedrockHandler(mockOptions)
+			should(h["getRequestMetadata"]()).be.undefined()
+		})
+
+		it("should include projectId, project meta, and task ulid in requestMetadata", () => {
+			const h = new AwsBedrockHandler({
+				...mockOptions,
+				projectId: "sonic-optic",
+				projectMeta: { version: "1.2.3", team: "platform" },
+				ulid: "01JTESTULID",
+			})
+
+			const metadata = h["getRequestMetadata"]()
+			should(metadata).not.be.undefined()
+			metadata!.projectId.should.equal("sonic-optic")
+			metadata!.version.should.equal("1.2.3")
+			metadata!.team.should.equal("platform")
+			metadata!.taskUlid.should.equal("01JTESTULID")
+		})
+
+		it("should sanitize disallowed characters in requestMetadata values", () => {
+			const h = new AwsBedrockHandler({
+				...mockOptions,
+				projectId: "my<project>",
+				projectMeta: { note: "hello\nworld!" },
+			})
+
+			const metadata = h["getRequestMetadata"]()
+			should(metadata).not.be.undefined()
+			// Disallowed chars are replaced with underscores
+			metadata!.projectId.should.equal("my_project_")
+			metadata!.note.should.equal("hello\nworld_")
+		})
+
+		it("should attach requestMetadata to the Anthropic ConverseStream command", async () => {
+			const h = new AwsBedrockHandler({
+				...mockOptions,
+				projectId: "sonic-optic",
+			})
+
+			let capturedCommand: any
+			h["getBedrockClient"] = async () =>
+				({
+					send: async (command: any) => {
+						capturedCommand = command
+						return { stream: createMockStream([{ messageStop: { stopReason: "end_turn" } }]) }
+					},
+				}) as any
+
+			const messages: ClineStorageMessage[] = [{ role: "user", content: [{ type: "text", text: "hi" }] }]
+			const generator = h["createAnthropicMessage"](
+				"system",
+				messages,
+				"anthropic.claude-opus-4-1-20250805-v1:0",
+				{ id: "anthropic.claude-opus-4-1-20250805-v1:0", info: mockModelInfo as any },
+				false,
+				new AbortController().signal,
+			)
+			await collectGeneratorResults(generator)
+
+			should(capturedCommand).not.be.undefined()
+			capturedCommand.input.requestMetadata.projectId.should.equal("sonic-optic")
+		})
+
+		it("should omit requestMetadata from the command when no project identity is configured", async () => {
+			const h = new AwsBedrockHandler(mockOptions)
+
+			let capturedCommand: any
+			h["getBedrockClient"] = async () =>
+				({
+					send: async (command: any) => {
+						capturedCommand = command
+						return { stream: createMockStream([{ messageStop: { stopReason: "end_turn" } }]) }
+					},
+				}) as any
+
+			const messages: ClineStorageMessage[] = [{ role: "user", content: [{ type: "text", text: "hi" }] }]
+			const generator = h["createAnthropicMessage"](
+				"system",
+				messages,
+				"anthropic.claude-opus-4-1-20250805-v1:0",
+				{ id: "anthropic.claude-opus-4-1-20250805-v1:0", info: mockModelInfo as any },
+				false,
+				new AbortController().signal,
+			)
+			await collectGeneratorResults(generator)
+
+			should(capturedCommand).not.be.undefined()
+			should(capturedCommand.input.requestMetadata).be.undefined()
+		})
+
+		it("should include projectId in userAgentAppId when configured", () => {
+			const withProject = new AwsBedrockHandler({ ...mockOptions, projectId: "sonic-optic" })
+			const withoutProject = new AwsBedrockHandler(mockOptions)
+
+			withProject["getUserAgentAppId"]().should.match(/#sonic-optic$/)
+			withoutProject["getUserAgentAppId"]().should.not.match(/#sonic-optic$/)
+		})
+	})
 })

@@ -36,6 +36,12 @@ export interface StorageContext {
 
 	/** The resolved path to the workspace storage directory (contains workspaceState.json) */
 	readonly workspaceStoragePath: string
+
+	/**
+	 * The workspace/project directory this context was created for.
+	 * Used to locate project-level configuration such as .evercline/project.json.
+	 */
+	readonly workspacePath: string
 }
 
 export interface StorageContextOptions {
@@ -100,13 +106,13 @@ export function createStorageContext(opts: StorageContextOptions = {}): StorageC
 	const dataDir = path.join(clineDir, SETTINGS_SUBFOLDER)
 
 	// Resolve workspace storage directory
+	const workspacePath = opts.workspacePath || process.cwd()
 	let workspaceDir: string
 	if (opts.workspaceStorageDir) {
 		// Explicit override (JetBrains via env var, or test overrides)
 		workspaceDir = opts.workspaceStorageDir
 	} else {
 		// Hash-based workspace isolation (CLI, VSCode)
-		const workspacePath = opts.workspacePath || process.cwd()
 		const workspaceHash = hashString(workspacePath)
 		workspaceDir = path.join(dataDir, "workspaces", workspaceHash)
 	}
@@ -126,5 +132,6 @@ export function createStorageContext(opts: StorageContextOptions = {}): StorageC
 		workspaceState: new ClineFileStorage(path.join(workspaceDir, "workspaceState.json"), "WorkspaceState"),
 		dataDir,
 		workspaceStoragePath: workspaceDir,
+		workspacePath,
 	}
 }

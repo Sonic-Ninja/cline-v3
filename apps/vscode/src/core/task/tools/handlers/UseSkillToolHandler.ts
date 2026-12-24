@@ -43,6 +43,7 @@ export class UseSkillToolHandler implements IToolHandler, IPartialBlockHandler {
 			globalSkillsToggles: stateManager.getGlobalSettingsKey("globalSkillsToggles") ?? {},
 			localSkillsToggles: stateManager.getWorkspaceStateKey("localSkillsToggles") ?? {},
 			remoteSkillsToggles: stateManager.getGlobalStateKey("remoteSkillsToggles") ?? {},
+			globalSkillsWhitelist: stateManager.getProjectProfile()?.skills,
 		})
 
 		if (availableSkills.length === 0) {

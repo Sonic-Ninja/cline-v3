@@ -28,6 +28,7 @@ import {
 	writeTaskSettingsToStorage,
 } from "./disk"
 import { STATE_MANAGER_NOT_INITIALIZED } from "./error-messages"
+import { getProjectProfilePath, loadProjectProfile, type ProjectProfile } from "./project-profile"
 import { filterAllowedRemoteConfigFields } from "./remote-config/utils"
 import { readGlobalStateFromStorage, readSecretsFromStorage, readWorkspaceStateFromStorage } from "./utils/state-helpers"
 export interface PersistenceErrorEvent {
@@ -64,6 +65,8 @@ export class StateManager {
 	private remoteConfigCache: Partial<RemoteConfigFields> = {} as RemoteConfigFields
 	private secretsCache: Secrets = {} as Secrets
 	private workspaceStateCache: LocalState = {} as LocalState
+	/** Per-project overrides loaded from <workspace>/.evercline/project.json (in-memory only). */
+	private projectProfileCache: ProjectProfile | undefined
 
 	/**
 	 * File-backed storage context. All reads/writes to persistent state go through here.
@@ -111,6 +114,7 @@ export class StateManager {
 	private persistenceTimeout: NodeJS.Timeout | null = null
 	private readonly PERSISTENCE_DELAY_MS = 500
 	private taskHistoryWatcher: FSWatcher | null = null
+	private projectProfileWatcher: FSWatcher | null = null
 	private agentConfigLoader?: AgentConfigLoader
 
 	// Callback for persistence errors
@@ -148,8 +152,14 @@ export class StateManager {
 			// Use populate method to avoid triggering persistence during initialization
 			StateManager.instance.populateCache(globalState, secrets, workspaceState)
 
+			// Load per-project profile overrides (<workspace>/.evercline/project.json)
+			StateManager.instance.projectProfileCache = await loadProjectProfile(storage.workspacePath)
+
 			// Start watcher for taskHistory.json so external edits update cache (no persist loop)
 			await StateManager.instance.setupTaskHistoryWatcher()
+
+			// Watch the project profile for live edits
+			StateManager.instance.setupProjectProfileWatcher()
 
 			StateManager.instance.isInitialized = true
 
@@ -589,6 +599,60 @@ export class StateManager {
 	}
 
 	/**
+	 * Initialize chokidar watcher for the project profile file
+	 * (<workspace>/.evercline/project.json). Updates in-memory cache on changes.
+	 */
+	private setupProjectProfileWatcher(): void {
+		try {
+			const workspacePath = this.storage.workspacePath
+			if (!workspacePath) {
+				return
+			}
+			const profilePath = getProjectProfilePath(workspacePath)
+
+			// Close any existing watcher before creating a new one
+			if (this.projectProfileWatcher) {
+				this.projectProfileWatcher.close()
+				this.projectProfileWatcher = null
+			}
+
+			this.projectProfileWatcher = chokidar.watch(profilePath, {
+				persistent: true,
+				ignoreInitial: true,
+				atomic: true,
+				awaitWriteFinish: { stabilityThreshold: 300, pollInterval: 100 },
+			})
+
+			const syncProjectProfileFromDisk = async () => {
+				try {
+					this.projectProfileCache = await loadProjectProfile(workspacePath)
+					await this.onSyncExternalChange?.()
+				} catch (err) {
+					Logger.error("[StateManager] Failed to reload project profile on change:", err)
+				}
+			}
+
+			this.projectProfileWatcher
+				.on("add", () => syncProjectProfileFromDisk())
+				.on("change", () => syncProjectProfileFromDisk())
+				.on("unlink", async () => {
+					this.projectProfileCache = undefined
+					await this.onSyncExternalChange?.()
+				})
+				.on("error", (error) => Logger.error("[StateManager] ProjectProfile watcher error:", error))
+		} catch (err) {
+			Logger.error("[StateManager] Failed to set up project profile watcher:", err)
+		}
+	}
+
+	/**
+	 * Get the per-project profile loaded from <workspace>/.evercline/project.json, if any.
+	 */
+	getProjectProfile(): ProjectProfile | undefined {
+		return this.projectProfileCache
+	}
+
+	/**
 	 * Convenience method for getting API configuration
 	 * Ensures cache is initialized if not already done
 	 */
@@ -644,7 +708,7 @@ export class StateManager {
 
 	/**
 	 * Get method for global settings keys - reads from in-memory cache
-	 * Precedence: remote config > session override > task settings > global settings
+	 * Precedence: remote config > project profile > session override > task settings > global settings
 	 */
 	getGlobalSettingsKey<K extends keyof Settings>(key: K): Settings[K] {
 		if (!this.isInitialized) {
@@ -652,6 +716,10 @@ export class StateManager {
 		}
 		if (this.remoteConfigCache[key] !== undefined) {
 			return this.remoteConfigCache[key] as Settings[K]
+		}
+		const profileValue = this.getProjectProfileSetting(key)
+		if (profileValue !== undefined) {
+			return profileValue
 		}
 		if (this.sessionOverrideCache[key] !== undefined) {
 			return this.sessionOverrideCache[key] as Settings[K]
@@ -723,10 +791,14 @@ export class StateManager {
 			clearTimeout(this.persistenceTimeout)
 			this.persistenceTimeout = null
 		}
-		// Close file watcher if active
+		// Close file watchers if active
 		if (this.taskHistoryWatcher) {
 			await this.taskHistoryWatcher.close()
 			this.taskHistoryWatcher = null
+		}
+		if (this.projectProfileWatcher) {
+			await this.projectProfileWatcher.close()
+			this.projectProfileWatcher = null
 		}
 		if (this.agentConfigLoader) {
 			await this.agentConfigLoader.dispose()
@@ -744,6 +816,7 @@ export class StateManager {
 		this.taskStateCache = {}
 		this.remoteConfigCache = {} as GlobalStateAndSettings
 		this.sessionOverrideCache = {}
+		this.projectProfileCache = undefined
 
 		this.isInitialized = false
 	}
@@ -902,12 +975,16 @@ export class StateManager {
 
 	/**
 	 * Helper to get a setting value with override support
-	 * Precedence: remote config > session override > task settings > global settings
+	 * Precedence: remote config > project profile > session override > task settings > global settings
 	 */
 	private getSettingWithOverride<K extends keyof Settings>(key: K): Settings[K] {
 		const remoteValue = this.remoteConfigCache[key]
 		if (remoteValue !== undefined) {
 			return remoteValue
+		}
+		const profileValue = this.getProjectProfileSetting(key)
+		if (profileValue !== undefined) {
+			return profileValue
 		}
 		if (this.sessionOverrideCache[key] !== undefined) {
 			return this.sessionOverrideCache[key]
@@ -917,6 +994,15 @@ export class StateManager {
 			return taskValue
 		}
 		return this.globalStateCache[key]
+	}
+
+	/**
+	 * Helper to read a settings key from the project profile's model overrides.
+	 * Only ApiHandlerOptionSettings keys can be present (enforced at load time).
+	 */
+	private getProjectProfileSetting<K extends keyof Settings>(key: K): Settings[K] | undefined {
+		const model = this.projectProfileCache?.model as Partial<Settings> | undefined
+		return model?.[key]
 	}
 
 	/**
@@ -947,6 +1033,9 @@ export class StateManager {
 		return {
 			...secrets,
 			...settings,
+			// Project identity for per-project usage attribution (e.g. Bedrock requestMetadata)
+			projectId: this.projectProfileCache?.projectId,
+			projectMeta: this.projectProfileCache?.meta,
 		} satisfies ApiConfiguration
 	}
 

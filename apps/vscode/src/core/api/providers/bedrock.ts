@@ -13,6 +13,7 @@ import { fromNodeProviderChain } from "@aws-sdk/credential-providers"
 import { type BedrockModelId, bedrockDefaultModelId, bedrockModels, CLAUDE_SONNET_1M_SUFFIX, type ModelInfo } from "@shared/api"
 import { isClaudeOpusAdaptiveThinkingModel, resolveClaudeOpusAdaptiveThinking } from "@shared/utils/reasoning-support"
 import { calculateApiCostOpenAI, calculateApiCostQwen } from "@utils/cost"
+import { buildProjectRequestMetadata } from "@core/storage/project-profile"
 import { ExtensionRegistryInfo } from "@/registry"
 import type { ClineStorageMessage } from "@/shared/messages/content"
 import { Logger } from "@/shared/services/Logger"
@@ -24,6 +25,12 @@ import type { ApiStream } from "../transform/stream"
 
 export interface AwsBedrockHandlerOptions extends CommonApiHandlerOptions {
 	apiModelId?: string
+	/** Project identifier from <workspace>/.evercline/project.json — attached to requestMetadata for per-project usage tracking */
+	projectId?: string
+	/** Free-form project metadata merged into requestMetadata */
+	projectMeta?: Record<string, string>
+	/** Task ulid — attached to requestMetadata so individual tasks can be traced in invocation logs */
+	ulid?: string
 	awsAccessKey?: string
 	awsSecretKey?: string
 	awsSessionToken?: string
@@ -322,6 +329,30 @@ export class AwsBedrockHandler implements ApiHandler {
 	}
 
 	/**
+	 * Builds the Converse API `requestMetadata` payload for per-project usage tracking.
+	 * These key/value pairs appear verbatim in Bedrock model invocation logs
+	 * (CloudWatch/S3), enabling per-project cost and usage attribution.
+	 * Returns undefined when no project identity is configured.
+	 */
+	private getRequestMetadata(): Record<string, string> | undefined {
+		const meta: Record<string, string> = { ...(this.options.projectMeta ?? {}) }
+		if (this.options.ulid) {
+			meta.taskUlid = this.options.ulid
+		}
+		return buildProjectRequestMetadata(this.options.projectId, meta)
+	}
+
+	/**
+	 * Builds the userAgentAppId for Bedrock/STS clients. Includes the projectId
+	 * so CloudTrail entries are attributable per project (covers InvokeModel
+	 * paths that lack requestMetadata support).
+	 */
+	private getUserAgentAppId(): string {
+		const base = `cline#${ExtensionRegistryInfo.version}`
+		return this.options.projectId ? `${base}#${this.options.projectId}` : base
+	}
+
+	/**
 	 * Creates a BedrockRuntimeClient with the appropriate credentials
 	 */
 	private async getBedrockClient(): Promise<BedrockRuntimeClient> {
@@ -347,7 +378,7 @@ export class AwsBedrockHandler implements ApiHandler {
 		// AWS SDK uses a different architecture than fetch-based SDKs.
 		// To add proxy support, we need to provide a custom requestHandler.
 		return new BedrockRuntimeClient({
-			userAgentAppId: `cline#${ExtensionRegistryInfo.version}`,
+			userAgentAppId: this.getUserAgentAppId(),
 			region: this.getRegion(),
 			...auth,
 			...(this.options.awsBedrockEndpoint && { endpoint: this.options.awsBedrockEndpoint }),
@@ -979,12 +1010,14 @@ export class AwsBedrockHandler implements ApiHandler {
 
 		// Prepare request for Anthropic model using Converse API
 		const toolConfig = this.mapClineToolsToBedrockToolConfig(tools)
+		const requestMetadata = this.getRequestMetadata()
 		const command = new ConverseStreamCommand({
 			modelId: modelId,
 			messages: messagesWithCache,
 			system: systemMessages,
 			inferenceConfig: this.getInferenceConfig(model.info, "anthropic", modelId),
 			...(toolConfig ? { toolConfig } : {}),
+			...(requestMetadata ? { requestMetadata } : {}),
 			additionalModelRequestFields: {
 				// Add thinking configuration as per LangChain documentation
 				...(thinkingEnabled && {
@@ -1218,12 +1251,14 @@ export class AwsBedrockHandler implements ApiHandler {
 
 		// Prepare request for Nova model
 		const toolConfig = this.mapClineToolsToBedrockToolConfig(tools)
+		const requestMetadata = this.getRequestMetadata()
 		const command = new ConverseStreamCommand({
 			modelId: modelId,
 			messages: messagesWithCache,
 			system: systemMessages,
 			inferenceConfig: this.getInferenceConfig(model.info, "nova"),
 			...(toolConfig ? { toolConfig } : {}),
+			...(requestMetadata ? { requestMetadata } : {}),
 		})
 
 		// Execute the streaming request using unified handler
@@ -1267,6 +1302,7 @@ export class AwsBedrockHandler implements ApiHandler {
 
 		// Prepare the non-streaming Converse command
 		const toolConfig = this.mapClineToolsToBedrockToolConfig(tools)
+		const requestMetadata = this.getRequestMetadata()
 		const command = new ConverseCommand({
 			modelId: modelId,
 			messages: formattedMessages,
@@ -1276,6 +1312,7 @@ export class AwsBedrockHandler implements ApiHandler {
 				temperature: 0,
 			},
 			...(toolConfig ? { toolConfig } : {}),
+			...(requestMetadata ? { requestMetadata } : {}),
 		})
 
 		try {
@@ -1417,6 +1454,7 @@ export class AwsBedrockHandler implements ApiHandler {
 		// Prepare the streaming Converse command.
 		// NOTE: Do not set `temperature` — these models reject it with a ValidationException.
 		const toolConfig = this.mapClineToolsToBedrockToolConfig(tools)
+		const requestMetadata = this.getRequestMetadata()
 		const command = new ConverseStreamCommand({
 			modelId: modelId,
 			messages: messagesWithCache,
@@ -1425,6 +1463,7 @@ export class AwsBedrockHandler implements ApiHandler {
 				maxTokens: model.info.maxTokens || 8192,
 			},
 			...(toolConfig ? { toolConfig } : {}),
+			...(requestMetadata ? { requestMetadata } : {}),
 		})
 
 		// Execute the streaming request using unified handler
@@ -1455,6 +1494,7 @@ export class AwsBedrockHandler implements ApiHandler {
 
 		// Prepare the non-streaming Converse command
 		const toolConfig = this.mapClineToolsToBedrockToolConfig(tools)
+		const requestMetadata = this.getRequestMetadata()
 		const command = new ConverseCommand({
 			modelId: modelId,
 			messages: formattedMessages,
@@ -1464,6 +1504,7 @@ export class AwsBedrockHandler implements ApiHandler {
 				temperature: 0,
 			},
 			...(toolConfig ? { toolConfig } : {}),
+			...(requestMetadata ? { requestMetadata } : {}),
 		})
 
 		try {
