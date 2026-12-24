@@ -3,24 +3,6 @@ import { render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import ErrorRow from "./ErrorRow"
 
-// Mock the auth context
-vi.mock("@/context/ClineAuthContext", () => ({
-	useClineAuth: () => ({
-		clineUser: null,
-	}),
-	useClineSignIn: () => ({
-		isLoginLoading: false,
-	}),
-	handleSignOut: vi.fn(),
-}))
-
-// Mock CreditLimitError component
-vi.mock("@/components/chat/CreditLimitError", () => ({
-	default: ({ message, askMessage }: { message: string; askMessage?: ClineMessage }) => (
-		<div data-testid="credit-limit-error" data-task-id={askMessage?.taskId} data-ask-id={askMessage?.askId}>{message}</div>
-	),
-}))
-
 // Mock ClineError
 vi.mock("../../../../src/services/error/ClineError", () => ({
 	ClineError: {
@@ -70,47 +52,11 @@ describe("ErrorRow", () => {
 		const clineignoreMessage = { ...mockMessage, text: "/path/to/file.txt" }
 		render(<ErrorRow errorType="clineignore_error" message={clineignoreMessage} />)
 
-		expect(screen.getByText(/Cline tried to access/)).toBeInTheDocument()
+		expect(screen.getByText(/EverCline tried to access/)).toBeInTheDocument()
 		expect(screen.getByText("/path/to/file.txt")).toBeInTheDocument()
 	})
 
 	describe("API error handling", () => {
-		it("renders credit limit error when balance error is detected", async () => {
-			const mockClineError = {
-				message: "Insufficient credits",
-				isErrorType: vi.fn((type) => type === "balance"),
-				_error: {
-					details: {
-						current_balance: 0,
-						total_spent: 10.5,
-						total_promotions: 5.0,
-						message: "You have run out of credits.",
-						buy_credits_url: "https://app.cline.bot/dashboard",
-					},
-				},
-			}
-
-			const { ClineError } = await import("../../../../src/services/error/ClineError")
-			vi.mocked(ClineError.parse).mockReturnValue(mockClineError as any)
-
-			render(<ErrorRow apiRequestFailedMessage="Insufficient credits error" errorType="error" message={mockMessage} />)
-
-			expect(screen.getByTestId("credit-limit-error")).toBeInTheDocument()
-			expect(screen.getByText("You have run out of credits.")).toBeInTheDocument()
-		})
-
-		it("passes the original failed ask through an API-start error row", async () => {
-			const { ClineError } = await import("../../../../src/services/error/ClineError")
-			vi.mocked(ClineError.parse).mockReturnValue({
-				isErrorType: (type: string) => type === "balance",
-				_error: { details: { current_balance: 0, message: "Credits exhausted" } },
-			} as any)
-			const failedAsk: ClineMessage = { type: "ask", ask: "api_req_failed", ts: 20, taskId: "task-a", askId: "failed-ask" }
-			render(<ErrorRow apiRequestFailedMessage="Credits exhausted" askMessage={failedAsk} errorType="error" message={{ type: "say", say: "api_req_started", ts: 10 }} />)
-			expect(screen.getByTestId("credit-limit-error")).toHaveAttribute("data-task-id", "task-a")
-			expect(screen.getByTestId("credit-limit-error")).toHaveAttribute("data-ask-id", "failed-ask")
-		})
-
 		it("renders rate limit error with request ID", async () => {
 			const mockClineError = {
 				message: "Rate limit exceeded",
@@ -140,24 +86,6 @@ describe("ErrorRow", () => {
 
 			render(<ErrorRow apiRequestFailedMessage="The message" errorType="error" message="" />)
 			expect(screen.getByText("Inference cap reached")).toBeInTheDocument()
-		})
-
-		it("renders friendly logged-out message and sign in button when user is not signed in", async () => {
-			const mockClineError = {
-				message: "Authentication failed",
-				isErrorType: vi.fn((type) => type === "auth"),
-				providerId: "cline",
-				_error: {},
-			}
-
-			const { ClineError } = await import("../../../../src/services/error/ClineError")
-			vi.mocked(ClineError.parse).mockReturnValue(mockClineError as any)
-
-			render(<ErrorRow apiRequestFailedMessage="Authentication failed" errorType="error" message={mockMessage} />)
-
-			expect(screen.queryByText("Authentication failed")).not.toBeInTheDocument()
-			expect(screen.getByText(/Whoops looks like you're logged out/)).toBeInTheDocument()
-			expect(screen.getByText("Sign in to Cline")).toBeInTheDocument()
 		})
 
 		it("renders PowerShell troubleshooting link when error mentions PowerShell", async () => {
@@ -207,8 +135,7 @@ describe("ErrorRow", () => {
 
 			render(<ErrorRow apiRequestFailedMessage="Some API error" errorType="error" message={mockMessage} />)
 
-			// When ClineError.parse returns null, we display the raw error message for non-Cline providers
-			// Since clineError is undefined, isClineProvider is false, so we show the raw apiRequestFailedMessage
+			// When ClineError.parse returns null, we display the raw error message
 			expect(screen.getByText("Some API error")).toBeInTheDocument()
 		})
 
