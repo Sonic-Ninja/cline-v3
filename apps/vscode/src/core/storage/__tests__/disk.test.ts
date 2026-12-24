@@ -19,7 +19,11 @@ import {
 } from "../disk"
 import { StateManager } from "../StateManager"
 
-describe("disk - hooks functionality", () => {
+describe("disk - hooks functionality", function () {
+	// getAllHooksDirs resolves the global hooks directory via getDocumentsPath,
+	// which on Windows spawns PowerShell; a cold start on CI runners can exceed
+	// mocha's 2s default timeout.
+	this.timeout(20_000)
 	let sandbox: sinon.SinonSandbox
 	let tempDir: string
 

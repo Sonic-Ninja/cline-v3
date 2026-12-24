@@ -12,6 +12,38 @@ describe("legacy Git dependency compatibility", function () {
 	this.timeout(20_000)
 	let directory: string
 	let workspace: string
+	let configDirectory: string
+	let savedGitConfigGlobal: string | undefined
+	let savedGitConfigSystem: string | undefined
+
+	before(async () => {
+		// Windows runners ship a global core.autocrlf=true, which any git repo
+		// created during the test (including the checkpoint shadow repo, whose
+		// config the production code controls) would inherit, rewriting
+		// checked-out fixtures to CRLF and breaking byte-exact assertions.
+		// Isolate the whole suite from the host's global/system git config.
+		configDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "cline-git-compatibility-config-"))
+		const globalConfigPath = path.join(configDirectory, "gitconfig")
+		await fs.writeFile(globalConfigPath, "[core]\n\tautocrlf = false\n")
+		savedGitConfigGlobal = process.env.GIT_CONFIG_GLOBAL
+		savedGitConfigSystem = process.env.GIT_CONFIG_SYSTEM
+		process.env.GIT_CONFIG_GLOBAL = globalConfigPath
+		process.env.GIT_CONFIG_SYSTEM = os.devNull
+	})
+
+	after(async () => {
+		if (savedGitConfigGlobal === undefined) {
+			delete process.env.GIT_CONFIG_GLOBAL
+		} else {
+			process.env.GIT_CONFIG_GLOBAL = savedGitConfigGlobal
+		}
+		if (savedGitConfigSystem === undefined) {
+			delete process.env.GIT_CONFIG_SYSTEM
+		} else {
+			process.env.GIT_CONFIG_SYSTEM = savedGitConfigSystem
+		}
+		await fs.rm(configDirectory, { recursive: true, force: true })
+	})
 
 	beforeEach(async () => {
 		directory = await fs.mkdtemp(path.join(os.tmpdir(), "cline-git-compatibility-"))
@@ -22,8 +54,8 @@ describe("legacy Git dependency compatibility", function () {
 			.addConfig("user.name", "Cline Test")
 			.addConfig("user.email", "test@cline.invalid")
 			.addConfig("commit.gpgSign", "false")
-			// Windows runners default core.autocrlf=true, which would rewrite
-			// checked-out test fixtures to CRLF and break byte-exact assertions.
+			// Redundant with the suite-level GIT_CONFIG_GLOBAL isolation, but
+			// keeps the workspace repo deterministic if that isolation changes.
 			.addConfig("core.autocrlf", "false")
 		await fs.writeFile(path.join(workspace, "example.txt"), "original\n")
 		await simpleGit(workspace).add("example.txt").commit("initial", { "--no-verify": null })
