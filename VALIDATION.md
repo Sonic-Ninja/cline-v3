@@ -1,6 +1,6 @@
 # EverCline 1.0.0 independence validation
 
-Date: December 23, 2026. Branch: `implementation/evercline-independence`, targeting promotion to `main`.
+Qualification date: December 23, 2026 (branch `implementation/evercline-independence`, promotion candidate `a5829c2d1`). Release qualification re-run: December 24, 2026 at the promoted `main` release commit `5bbbf11ac782aeb6289cff501708aba8a4a1a065`.
 
 ## Provenance and scope
 
@@ -32,10 +32,14 @@ npm run verify
 | Extension packaging | `artifacts/evercline-1.0.0.vsix` produced; identity and provenance guards pass |
 | Installed-consumer verification (`verify:package`) | All 24 PASS lines: runtime import, lifecycle, permissions, cancellation, idle-timeout recovery, resume, MCP settings-integrity scenarios |
 
-Artifact checksums (SHA-256):
+Release artifact checksums (SHA-256), built December 24, 2026 from `main` at `5bbbf11ac` (the v1.0.0 release artifacts; packaging is not byte-reproducible, so each rebuild produces new digests even from the same tree):
 
-- `artifacts/evercline-1.0.0.vsix`: `c99f61c1fe791de3bd0c1d12b4b6eaa01687b741cc029a648e83eb6e0b6e0d32`
-- `apps/cli/dist/sonic-web-dev-evercline-1.0.0.tgz`: `f0fba3e42991c64da37cab29f8553d83180d9cba94ad636674f2af56867d7fcc`
+- `artifacts/evercline-1.0.0.vsix`: `650f94d4d55ef9ee233c5ff5590bc27eafcccbd31897bb739af401cfa9065585`
+- `apps/cli/dist/sonic-web-dev-evercline-1.0.0.tgz`: `7631caab04c5c45d157f8278eda37a06bf614856133c018e71c03bd2029ebc90`
+
+Earlier qualification-build checksums (December 23, 2026, candidate `a5829c2d1`): vsix `c99f61c1fe791de3bd0c1d12b4b6eaa01687b741cc029a648e83eb6e0b6e0d32`, tgz `f0fba3e42991c64da37cab29f8553d83180d9cba94ad636674f2af56867d7fcc`.
+
+CI at the release commit `5bbbf11ac` (all success): [Legacy extension, CLI, and SDK](https://github.com/Sonic-Web-Dev/evercline/actions/runs/51512943614), [ext-vscode-test](https://github.com/Sonic-Web-Dev/evercline/actions/runs/51512943586), [ext-vscode-test-e2e](https://github.com/Sonic-Web-Dev/evercline/actions/runs/51512943683), [CodeQL](https://github.com/Sonic-Web-Dev/evercline/actions/runs/51512942483).
 
 ## Independence checks included in the suites
 
