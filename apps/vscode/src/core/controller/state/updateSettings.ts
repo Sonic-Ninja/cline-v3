@@ -50,7 +50,7 @@ export async function updateSettings(controller: Controller, request: UpdateSett
 			if (controller.task) {
 				const currentMode = controller.stateManager.getGlobalSettingsKey("mode")
 				const apiConfigForHandler = {
-					...convertedApiConfigurationFromProto,
+					...controller.stateManager.getApiConfiguration(),
 					ulid: controller.task.ulid,
 				}
 				controller.task.api = buildApiHandler(apiConfigForHandler, currentMode)

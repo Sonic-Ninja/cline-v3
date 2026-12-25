@@ -8,7 +8,7 @@ import type { WorkspaceRootManager } from "@core/workspace/WorkspaceRootManager"
 import { cleanupLegacyCheckpoints } from "@integrations/checkpoints/CheckpointMigration"
 import { ClineAccountService } from "@services/account/ClineAccountService"
 import { McpHub } from "@services/mcp/McpHub"
-import type { ApiProvider, ModelInfo } from "@shared/api"
+import type { ApiConfiguration, ApiProvider, ModelInfo } from "@shared/api"
 import type { ChatContent } from "@shared/ChatContent"
 import type { ExtensionState, Platform } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
@@ -219,9 +219,7 @@ export class Controller {
 			clearRemoteConfig()
 
 			// Update API providers through cache service
-			const apiConfiguration = this.stateManager.getApiConfiguration()
 			const updatedConfig = {
-				...apiConfiguration,
 				planModeApiProvider: "openrouter" as ApiProvider,
 				actModeApiProvider: "openrouter" as ApiProvider,
 			}
@@ -577,10 +575,7 @@ export class Controller {
 
 			const currentMode = this.stateManager.getGlobalSettingsKey("mode")
 
-			// Get current API configuration from cache
-			const currentApiConfiguration = this.stateManager.getApiConfiguration()
-
-			const updatedConfig = { ...currentApiConfiguration }
+			const updatedConfig: ApiConfiguration = {}
 
 			if (planActSeparateModelsSetting) {
 				// Only update the current mode's provider
@@ -604,7 +599,7 @@ export class Controller {
 			await fetchRemoteConfig(this)
 
 			if (this.task) {
-				this.task.api = buildApiHandler({ ...updatedConfig, ulid: this.task.ulid }, currentMode)
+				this.task.api = buildApiHandler({ ...this.stateManager.getApiConfiguration(), ulid: this.task.ulid }, currentMode)
 			}
 
 			await this.postStateToWebview()
@@ -630,10 +625,7 @@ export class Controller {
 
 			const currentMode = this.stateManager.getGlobalSettingsKey("mode")
 
-			// Get current API configuration from cache
-			const currentApiConfiguration = this.stateManager.getApiConfiguration()
-
-			const updatedConfig = { ...currentApiConfiguration }
+			const updatedConfig: ApiConfiguration = {}
 
 			if (planActSeparateModelsSetting) {
 				// Only update the current mode's provider
@@ -655,7 +647,7 @@ export class Controller {
 			this.stateManager.setGlobalState("welcomeViewCompleted", true)
 
 			if (this.task) {
-				this.task.api = buildApiHandler({ ...updatedConfig, ulid: this.task.ulid }, currentMode)
+				this.task.api = buildApiHandler({ ...this.stateManager.getApiConfiguration(), ulid: this.task.ulid }, currentMode)
 			}
 
 			await this.postStateToWebview()
@@ -768,9 +760,7 @@ export class Controller {
 		const currentMode = this.stateManager.getGlobalSettingsKey("mode")
 
 		// Update API configuration through cache service
-		const currentApiConfiguration = this.stateManager.getApiConfiguration()
 		const updatedConfig = {
-			...currentApiConfiguration,
 			planModeApiProvider: openrouter,
 			actModeApiProvider: openrouter,
 			openRouterApiKey: apiKey,
@@ -779,7 +769,7 @@ export class Controller {
 
 		await this.postStateToWebview()
 		if (this.task) {
-			this.task.api = buildApiHandler({ ...updatedConfig, ulid: this.task.ulid }, currentMode)
+			this.task.api = buildApiHandler({ ...this.stateManager.getApiConfiguration(), ulid: this.task.ulid }, currentMode)
 		}
 		// Dont send settingsButtonClicked because its bad ux if user is on welcome
 	}
@@ -789,9 +779,7 @@ export class Controller {
 	async handleRequestyCallback(code: string) {
 		const requesty: ApiProvider = "requesty"
 		const currentMode = this.stateManager.getGlobalSettingsKey("mode")
-		const currentApiConfiguration = this.stateManager.getApiConfiguration()
 		const updatedConfig = {
-			...currentApiConfiguration,
 			planModeApiProvider: requesty,
 			actModeApiProvider: requesty,
 			requestyApiKey: code,
@@ -799,7 +787,7 @@ export class Controller {
 		this.stateManager.setApiConfiguration(updatedConfig)
 		await this.postStateToWebview()
 		if (this.task) {
-			this.task.api = buildApiHandler({ ...updatedConfig, ulid: this.task.ulid }, currentMode)
+			this.task.api = buildApiHandler({ ...this.stateManager.getApiConfiguration(), ulid: this.task.ulid }, currentMode)
 		}
 	}
 
@@ -827,9 +815,7 @@ export class Controller {
 		const currentMode = this.stateManager.getGlobalSettingsKey("mode")
 
 		// Update API configuration through cache service
-		const currentApiConfiguration = this.stateManager.getApiConfiguration()
 		const updatedConfig = {
-			...currentApiConfiguration,
 			planModeApiProvider: hicap,
 			actModeApiProvider: hicap,
 			hicapApiKey: apiKey,
@@ -839,7 +825,7 @@ export class Controller {
 		await this.postStateToWebview()
 		this.accountService
 		if (this.task) {
-			this.task.api = buildApiHandler({ ...updatedConfig, ulid: this.task.ulid }, currentMode)
+			this.task.api = buildApiHandler({ ...this.stateManager.getApiConfiguration(), ulid: this.task.ulid }, currentMode)
 		}
 	}
 

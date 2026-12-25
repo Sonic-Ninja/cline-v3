@@ -311,7 +311,9 @@ export function validateProjectProfile(raw: unknown, source: string): ProjectPro
 			const model: Record<string, unknown> = {}
 			for (const [key, value] of Object.entries(obj.model as Record<string, unknown>)) {
 				if (isSecretKey(key)) {
-					Logger.warn(`[ProjectProfile] ${source}: model.${key} is a secret and is not allowed in project.json; ignoring`)
+					Logger.warn(
+						`[ProjectProfile] ${source}: model.${key} is a secret and is not allowed in project.json; ignoring`,
+					)
 					continue
 				}
 				if (!VALID_MODEL_KEYS.has(key)) {
@@ -388,7 +390,13 @@ export async function loadProjectProfile(workspacePath: string | undefined): Pro
  */
 export function sanitizeRequestMetadata(entries: Record<string, string>): Record<string, string> {
 	const result: Record<string, string> = {}
-	for (const [rawKey, rawValue] of Object.entries(entries)) {
+	// Object enumeration puts integer keys first, even when attribution was inserted first.
+	const { projectId, taskUlid, ...custom } = entries
+	const priority = Object.entries({ projectId, taskUlid })
+	for (const [rawKey, rawValue] of [...priority, ...Object.entries(custom)]) {
+		if (rawValue === undefined) {
+			continue
+		}
 		if (Object.keys(result).length >= REQUEST_METADATA_MAX_PAIRS) {
 			Logger.warn(`[ProjectProfile] requestMetadata limited to ${REQUEST_METADATA_MAX_PAIRS} pairs; dropping extras`)
 			break

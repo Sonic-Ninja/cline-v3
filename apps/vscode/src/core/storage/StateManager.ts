@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import type { ApiConfiguration, ModelInfo } from "@shared/api"
 import {
 	ApiHandlerSettingsKeys,
@@ -242,10 +243,17 @@ export class StateManager {
 			throw new Error(STATE_MANAGER_NOT_INITIALIZED)
 		}
 
-		// Update cache in one go
-		this.remoteConfigCache = {
-			...this.remoteConfigCache,
-			...filterAllowedRemoteConfigFields(updates),
+		// Only change an existing remote selection. Promoting a local preference
+		// into this cache would make it outrank present and future project pins.
+		const allowed = filterAllowedRemoteConfigFields(updates)
+		for (const key of ["planModeApiProvider", "actModeApiProvider"] as const) {
+			if (
+				allowed[key] !== undefined &&
+				this.remoteConfigCache[key] !== undefined &&
+				this.getProjectProfileSetting(key) === undefined
+			) {
+				this.remoteConfigCache[key] = allowed[key]
+			}
 		}
 	}
 
@@ -728,7 +736,12 @@ export class StateManager {
 					// This is a secret key
 					acc.secretsUpdates[key as keyof Secrets] = value as any
 				} else if (isSettingsKey(key)) {
-					// This is a settings key
+					// Full settings payloads echo the effective profile, including cloned objects.
+					// A different value is a change to the underlying global preference.
+					const pinned = this.getProjectProfileSetting(key)
+					if (pinned !== undefined && isDeepStrictEqual(value, pinned)) {
+						return acc
+					}
 					acc.settingsUpdates[key as keyof Settings] = value as any
 				}
 

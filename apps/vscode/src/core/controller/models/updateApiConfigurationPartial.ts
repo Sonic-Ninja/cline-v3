@@ -30,21 +30,19 @@ export async function updateApiConfigurationPartial(
 			throw new Error("api_configuration is required")
 		}
 
-		// Get current config and convert new values from proto format
-		const currentConfig = controller.stateManager.getApiConfiguration()
+		// Never merge effective project settings into a partial persistence update.
 		const newConfigValues = convertProtoToApiConfiguration(request.apiConfiguration)
-
-		// Apply only the fields specified in the mask
-		const updatedConfig = { ...currentConfig }
-		for (const field of request.updateMask) {
-			;(updatedConfig as Record<string, any>)[field] = (newConfigValues as Record<string, any>)[field]
-		}
+		const fields = new Set(request.updateMask)
+		const updatedConfig = Object.fromEntries(Object.entries(newConfigValues).filter(([key]) => fields.has(key)))
 
 		// Update storage and task API handler
 		controller.stateManager.setApiConfiguration(updatedConfig)
 		if (controller.task) {
 			const currentMode = controller.stateManager.getGlobalSettingsKey("mode")
-			controller.task.api = buildApiHandler({ ...updatedConfig, ulid: controller.task.ulid }, currentMode)
+			controller.task.api = buildApiHandler(
+				{ ...controller.stateManager.getApiConfiguration(), ulid: controller.task.ulid },
+				currentMode,
+			)
 		}
 
 		// Notify webview

@@ -335,20 +335,9 @@ export class AwsBedrockHandler implements ApiHandler {
 	 * Returns undefined when no project identity is configured.
 	 */
 	private getRequestMetadata(): Record<string, string> | undefined {
-		// Insert attribution fields first: sanitizeRequestMetadata keeps the
-		// earliest entries when the 16-pair Bedrock limit is hit, so taskUlid
-		// (and projectId, inserted first by buildProjectRequestMetadata) can
-		// never be displaced by free-form projectMeta keys.
-		const meta: Record<string, string> = {}
-		if (this.options.ulid) {
-			meta.taskUlid = this.options.ulid
-		}
-		for (const [key, value] of Object.entries(this.options.projectMeta ?? {})) {
-			if (key !== "taskUlid" || !this.options.ulid) {
-				meta[key] = value
-			}
-		}
-		return buildProjectRequestMetadata(this.options.projectId, meta)
+		// The sanitizer reserves space for both identifiers regardless of key order.
+		const { projectId, projectMeta, ulid } = this.options
+		return buildProjectRequestMetadata(projectId, ulid ? { ...projectMeta, taskUlid: ulid } : projectMeta)
 	}
 
 	/**

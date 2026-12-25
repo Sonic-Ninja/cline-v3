@@ -1978,6 +1978,15 @@ export class Task {
 		this.taskState.didAutomaticallyRetryFailedApiRequest = true
 	}
 
+	private createRequestStream(...args: Parameters<ApiHandler["createMessage"]>): ApiStream {
+		// A profile reload can replace this.api while the original request is still pending.
+		const requestApi = this.api
+		return withStreamIdleTimeout(requestApi.createMessage(...args), {
+			signal: this.activeStreamAbortController?.signal ?? new AbortController().signal,
+			onAbort: () => requestApi.abort?.(),
+		})
+	}
+
 	async *attemptApiRequest(previousApiReqIndex: number): ApiStream {
 		// Wait for MCP servers to be connected before generating system prompt
 		await pWaitFor(() => this.mcpHub.isConnecting !== true, {
@@ -2144,10 +2153,7 @@ export class Task {
 		if (this.taskState.abort) {
 			throw new StreamCancelledError()
 		}
-		const stream = withStreamIdleTimeout(this.api.createMessage(systemPrompt, truncatedConversationHistory, tools), {
-			signal: this.activeStreamAbortController?.signal ?? new AbortController().signal,
-			onAbort: () => this.api.abort?.(),
-		})
+		const stream = this.createRequestStream(systemPrompt, truncatedConversationHistory, tools)
 
 		const iterator = stream[Symbol.asyncIterator]()
 
