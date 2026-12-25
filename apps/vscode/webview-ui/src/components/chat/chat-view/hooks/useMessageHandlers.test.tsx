@@ -7,7 +7,13 @@ import { useMessageHandlers } from "./useMessageHandlers"
 
 vi.mock("@/context/ExtensionStateContext", () => ({ useExtensionState: () => ({ backgroundCommandRunning: false }) }))
 vi.mock("@/services/grpc-client", () => ({
-	TaskServiceClient: { askResponse: vi.fn(), newTask: vi.fn(), clearTask: vi.fn() },
+	TaskServiceClient: {
+		askResponse: vi.fn(),
+		newTask: vi.fn(),
+		clearTask: vi.fn(),
+		cancelTask: vi.fn(),
+		cancelBackgroundCommand: vi.fn(),
+	},
 	SlashServiceClient: { condense: vi.fn(), reportBug: vi.fn() },
 }))
 const prompt = (ask: ClineMessage["ask"] = "tool", overrides: Partial<ClineMessage> = {}): ClineMessage => ({
@@ -25,6 +31,8 @@ const useHandlers = (message: ClineMessage) => {
 beforeEach(() => {
 	vi.clearAllMocks()
 	vi.mocked(TaskServiceClient.askResponse).mockResolvedValue({})
+	vi.mocked(TaskServiceClient.cancelTask).mockResolvedValue({})
+	vi.mocked(TaskServiceClient.cancelBackgroundCommand).mockResolvedValue({})
 	vi.mocked(SlashServiceClient.condense).mockResolvedValue({})
 	vi.mocked(SlashServiceClient.reportBug).mockResolvedValue({})
 })
@@ -105,6 +113,35 @@ describe("webview ask response producers", () => {
 		expect(result.current.state.selectedImages).toEqual(["image"])
 		expect(result.current.state.selectedFiles).toEqual(["file"])
 		expect(result.current.handlers.responseError).toMatch(/Review the current request/)
+	})
+
+	it("stops only the running command, without cancelling the task or answering the ask", async () => {
+		const { result } = renderHook(() => useHandlers(prompt("command")))
+		await act(async () => {
+			await result.current.handlers.executeButtonAction("stop_command")
+		})
+		expect(TaskServiceClient.cancelBackgroundCommand).toHaveBeenCalledTimes(1)
+		expect(TaskServiceClient.cancelTask).not.toHaveBeenCalled()
+		expect(TaskServiceClient.askResponse).not.toHaveBeenCalled()
+		expect(result.current.handlers.responseError).toBeUndefined()
+	})
+
+	it("reports an error when stopping the command fails, without cancelling the task", async () => {
+		vi.mocked(TaskServiceClient.cancelBackgroundCommand).mockRejectedValueOnce(new Error("stop failed"))
+		const { result } = renderHook(() => useHandlers(prompt("command")))
+		await act(async () => {
+			await result.current.handlers.executeButtonAction("stop_command")
+		})
+		expect(TaskServiceClient.cancelTask).not.toHaveBeenCalled()
+		expect(result.current.handlers.responseError).toBe("stop failed")
+	})
+
+	it("cancels the whole task for the cancel action", async () => {
+		const { result } = renderHook(() => useHandlers(prompt("command")))
+		await act(async () => {
+			await result.current.handlers.executeButtonAction("cancel")
+		})
+		expect(TaskServiceClient.cancelTask).toHaveBeenCalledTimes(1)
 	})
 
 	it.each(["condense", "report_bug"] as const)("binds %s utility RPC without feedback text", async (ask) => {

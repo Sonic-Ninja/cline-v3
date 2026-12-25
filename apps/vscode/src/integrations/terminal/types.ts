@@ -236,6 +236,16 @@ export interface ITerminalManager {
 	 * @returns Processed output string
 	 */
 	processOutput(outputLines: string[], overrideLimit?: number): string
+
+	/**
+	 * Path of the interactive shell that commands are typed into, if this manager uses one.
+	 *
+	 * Implemented only by managers that send commands to an interactive shell (the VS Code
+	 * terminal), where an incomplete command leaves the shell waiting for more input and the
+	 * command never completes. Managers that run commands non-interactively do not implement it,
+	 * because there the shell reports a syntax error and exits.
+	 */
+	getInteractiveShellPath?(): string | undefined
 }
 
 /**

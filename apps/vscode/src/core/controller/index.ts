@@ -521,6 +521,21 @@ export class Controller {
 			// Small delay to ensure state manager has persisted the history update
 			//await new Promise((resolve) => setTimeout(resolve, 100))
 
+			// Persist what is in memory before the lookup below. getTaskWithId() removes the task from
+			// history when its history entry or API conversation file is missing, which would drop a
+			// conversation that merely had not been saved yet (e.g. cancelled while a command was hung).
+			const cancelledTask = this.task
+			if (cancelledTask && cancelledTask.messageStateHandler.getClineMessages().length > 0) {
+				try {
+					await cancelledTask.messageStateHandler.saveClineMessagesAndUpdateHistory()
+					await cancelledTask.messageStateHandler.overwriteApiConversationHistory(
+						cancelledTask.messageStateHandler.getApiConversationHistory(),
+					)
+				} catch (error) {
+					Logger.error("[Controller.cancelTask] Failed to persist task before re-initializing", error)
+				}
+			}
+
 			// NOW try to get history after abort has finished (hook may have saved messages)
 			let historyItem: HistoryItem | undefined
 			try {

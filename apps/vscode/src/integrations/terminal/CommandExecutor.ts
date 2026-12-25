@@ -17,6 +17,7 @@ import { findLastIndex } from "@shared/array"
 import { ClineToolResponseContent } from "@shared/messages"
 import { Logger } from "@/shared/services/Logger"
 import { orchestrateCommandExecution } from "./CommandOrchestrator"
+import { checkCommandCompleteness, formatIncompleteCommandError } from "./commandCompleteness"
 import { StandaloneTerminalManager } from "./standalone/StandaloneTerminalManager"
 import type {
 	CommandExecutionOptions,
@@ -111,6 +112,15 @@ export class CommandExecutor {
 		const manager = useStandalone ? this.standaloneManager : this.terminalManager
 		Logger.info(`Executing command in ${useStandalone ? "standalone" : "VSCode"} terminal: ${command}`)
 
+		// An incomplete command (e.g. an unclosed quote) typed into an interactive shell leaves it at a
+		// continuation prompt and never completes. Refuse it here, before a terminal is touched, and
+		// tell the model what to fix. Managers that run commands non-interactively are not checked.
+		const incompleteCommandError = this.getIncompleteCommandError(command, manager)
+		if (incompleteCommandError) {
+			Logger.info(`Command not executed: ${incompleteCommandError}`)
+			return [false, incompleteCommandError]
+		}
+
 		// Get terminal and run command
 		const terminalInfo = await manager.getOrCreateTerminal(this.cwd)
 		terminalInfo.terminal.show()
@@ -151,7 +161,11 @@ export class CommandExecutor {
 				result.outputLines.length > 0
 					? `\nOutput captured before cancellation:\n${manager.processOutput(result.outputLines)}`
 					: ""
-			return [true, `Command was cancelled by the user.${outputSoFar}`]
+			// The VS Code terminal can only be sent Ctrl+C, so say when termination is unconfirmed.
+			const interruptNote = useStandalone
+				? ""
+				: " An interrupt was sent to the terminal, but termination could not be confirmed. The command may have been waiting for more input (for example an unclosed quote), so do not repeat it unchanged."
+			return [true, `Command was cancelled by the user.${interruptNote}${outputSoFar}`]
 		}
 
 		return [result.userRejected, result.result]
@@ -212,6 +226,35 @@ export class CommandExecutor {
 		}
 
 		return cancelled
+	}
+
+	/**
+	 * Check whether a command would leave an interactive shell waiting for more input.
+	 *
+	 * @param command The command exactly as it would be sent to the terminal
+	 * @param manager The terminal manager that would run it (defaults to the configured one for this executor's mode)
+	 * @returns An error message for the model if the command is definitely incomplete, otherwise undefined
+	 */
+	getIncompleteCommandError(command: string, manager?: ITerminalManager): string | undefined {
+		const targetManager: ITerminalManager =
+			manager ?? (this.terminalExecutionMode === "backgroundExec" ? this.standaloneManager : this.terminalManager)
+		try {
+			const shellPath = targetManager.getInteractiveShellPath?.()
+			const issue = checkCommandCompleteness(command, shellPath)
+			return issue ? formatIncompleteCommandError(issue) : undefined
+		} catch (error) {
+			// The check must never block a command because of its own failure.
+			Logger.error("Command completeness check failed, allowing the command", error)
+			return undefined
+		}
+	}
+
+	/**
+	 * Check if a foreground command is still being awaited.
+	 * Used on task abort so a hung command does not keep its wait and terminal alive.
+	 */
+	hasActiveForegroundCommand(): boolean {
+		return this.currentProcess !== null
 	}
 
 	/**

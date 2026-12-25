@@ -622,6 +622,8 @@ export class Task {
 			this.clearActiveHookExecution.bind(this),
 			this.getActiveHookExecution.bind(this),
 			this.runUserPromptSubmitHook.bind(this),
+			// Lets the command handler refuse an incomplete command before asking for approval
+			(command: string) => this.commandExecutor.getIncompleteCommandError(command),
 		)
 	}
 
@@ -1668,11 +1670,13 @@ export class Task {
 				}
 			}
 
-			if (this.commandExecutor.hasActiveBackgroundCommand()) {
+			// Also release a foreground command that is still being awaited (e.g. a shell stuck at a
+			// continuation prompt), otherwise its wait and its busy terminal outlive the task.
+			if (this.commandExecutor.hasActiveBackgroundCommand() || this.commandExecutor.hasActiveForegroundCommand()) {
 				try {
 					await this.commandExecutor.cancelBackgroundCommand()
 				} catch (error) {
-					Logger.error("Failed to cancel background command during task abort", error)
+					Logger.error("Failed to cancel running command during task abort", error)
 				}
 			}
 

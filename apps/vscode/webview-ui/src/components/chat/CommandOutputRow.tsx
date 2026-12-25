@@ -113,6 +113,7 @@ export const CommandOutputRow = memo(
 		isCommandPending = false,
 		isCommandCompleted = false,
 		isBackgroundExec = false, // vscodeTerminalExecutionMode === "backgroundExec"
+		isCommandRunning = false, // the extension reports a command is currently being executed
 		onCancelCommand,
 		icon,
 		title,
@@ -124,6 +125,7 @@ export const CommandOutputRow = memo(
 		isCommandPending?: boolean
 		isCommandCompleted?: boolean
 		isBackgroundExec?: boolean
+		isCommandRunning?: boolean
 		onCancelCommand?: () => void
 		icon?: JSX.Element | null
 		title?: JSX.Element | null
@@ -163,8 +165,11 @@ export const CommandOutputRow = memo(
 
 		const requestsApproval = rawCommand.endsWith(COMMAND_REQ_APP_STRING)
 		const command = requestsApproval ? rawCommand.slice(0, -COMMAND_REQ_APP_STRING.length) : rawCommand
+		// Shown in both terminal modes while a command is actually running, including before it has
+		// produced any output (e.g. a shell waiting on an unclosed quote). Not shown while the
+		// command is still awaiting approval, since nothing is running yet.
 		const showCancelButton =
-			(isCommandExecuting || isCommandPending) && typeof onCancelCommand === "function" && isBackgroundExec
+			isCommandRunning && (isCommandExecuting || isCommandPending) && typeof onCancelCommand === "function"
 
 		const commandHeader = (
 			<div className="flex items-center gap-2.5 mb-3">
@@ -203,14 +208,7 @@ export const CommandOutputRow = memo(
 									<Button
 										onClick={(e) => {
 											e.stopPropagation()
-											if (isBackgroundExec) {
-												onCancelCommand?.()
-											} else {
-												// For regular terminal mode, show a message
-												alert(
-													"This command is running in the VSCode terminal. You can manually stop it using Ctrl+C in the terminal, or switch to Background Execution mode in settings for cancellable commands.",
-												)
-											}
+											onCancelCommand?.()
 										}}
 										size="sm"
 										variant="secondary">

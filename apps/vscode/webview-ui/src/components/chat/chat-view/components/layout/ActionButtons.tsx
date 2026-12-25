@@ -4,7 +4,8 @@ import { VSCodeButton } from "@vscode/webview-ui-toolkit/react"
 import type React from "react"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { VirtuosoHandle } from "react-virtuoso"
-import { ButtonActionType, getButtonConfig } from "../../shared/buttonConfig"
+import { useExtensionState } from "@/context/ExtensionStateContext"
+import { BUTTON_CONFIGS, ButtonActionType, getButtonConfig } from "../../shared/buttonConfig"
 import type { ChatState, MessageHandlers } from "../../types/chatTypes"
 
 interface ActionButtonsProps {
@@ -33,6 +34,7 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({
 	scrollBehavior,
 }) => {
 	const { inputValue, selectedImages, selectedFiles, setSendingDisabled } = chatState
+	const { backgroundCommandRunning } = useExtensionState()
 	const [isProcessing, setIsProcessing] = useState(false)
 
 	// Memoize last messages to avoid unnecessary recalculations
@@ -43,8 +45,21 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({
 
 	// Memoize button configuration to avoid recalculation on every render
 	const buttonConfig = useMemo(() => {
-		return lastMessage ? getButtonConfig(lastMessage, mode) : { sendingDisabled: false, enableButtons: false }
-	}, [lastMessage, mode])
+		if (!lastMessage) {
+			return { sendingDisabled: false, enableButtons: false }
+		}
+		// The command was approved and is running, but no output has replaced the approval ask yet.
+		// Offer a way to stop it instead of leaving the answered Run/Reject buttons disabled.
+		if (
+			backgroundCommandRunning === true &&
+			lastMessage.type === "ask" &&
+			lastMessage.ask === "command" &&
+			lastMessage.partial !== true
+		) {
+			return BUTTON_CONFIGS.command_running
+		}
+		return getButtonConfig(lastMessage, mode)
+	}, [lastMessage, mode, backgroundCommandRunning])
 
 	// Single effect to handle all configuration updates
 	useEffect(() => {

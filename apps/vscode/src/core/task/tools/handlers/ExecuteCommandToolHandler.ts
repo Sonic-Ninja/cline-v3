@@ -190,6 +190,20 @@ export class ExecuteCommandToolHandler implements IFullyManagedTool {
 			return formatResponse.toolError(formatResponse.clineIgnoreError(ignoredFileAttemptedToAccess))
 		}
 
+		// Refuse a command the interactive shell would not run because it is waiting for more input
+		// (e.g. an unclosed quote), before asking for approval. Subagent commands run in the
+		// non-interactive background shell, where this cannot hang, so they are not checked here.
+		// The same check runs again in CommandExecutor on the exact text sent to the terminal.
+		if (!config.isSubagentExecution) {
+			const incompleteCommandError = config.callbacks.getIncompleteCommandError?.(actualCommand)
+			if (incompleteCommandError) {
+				config.taskState.consecutiveMistakeCount++
+				await config.callbacks.removeLastPartialMessageIfExistsWithType("ask", "command")
+				await config.callbacks.say("error", incompleteCommandError)
+				return formatResponse.toolError(incompleteCommandError)
+			}
+		}
+
 		let didAutoApprove = false
 
 		// Safe-only approval requires an independent, conservative read-only policy.

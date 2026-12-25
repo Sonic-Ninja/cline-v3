@@ -110,6 +110,12 @@ export interface TaskCallbacks {
 		options?: CommandExecutionOptions,
 	) => Promise<[boolean, any]>
 	cancelRunningCommandTool?: () => Promise<boolean>
+	/**
+	 * Returns an error message if the command is definitely incomplete for the interactive shell
+	 * it would be typed into (e.g. an unclosed quote), otherwise undefined.
+	 * Optional: when absent, the same check still runs inside executeCommandTool.
+	 */
+	getIncompleteCommandError?: (command: string) => string | undefined
 
 	doesLatestTaskCompletionHaveNewChanges: () => Promise<boolean>
 

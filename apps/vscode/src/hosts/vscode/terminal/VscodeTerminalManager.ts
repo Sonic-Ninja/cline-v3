@@ -176,6 +176,15 @@ export class VscodeTerminalManager implements ITerminalManager {
 		process.once("completed", () => {
 			Logger.log(`[TerminalManager] Terminal ${vscodeTerminalInfo.id} completed, setting busy to false`)
 			vscodeTerminalInfo.busy = false
+
+			// An interrupted command leaves the terminal in an unknown state (it may still be running,
+			// or the shell may still be at a continuation prompt), so never hand it out again.
+			if (process.wasTerminated) {
+				Logger.log(`[TerminalManager] Terminal ${vscodeTerminalInfo.id} was interrupted, removing from reuse`)
+				TerminalRegistry.removeTerminal(vscodeTerminalInfo.id)
+				this.terminalIds.delete(vscodeTerminalInfo.id)
+				this.processes.delete(vscodeTerminalInfo.id)
+			}
 		})
 
 		// if shell integration is not available, remove terminal so it does not get reused as it may be running a long-running process
@@ -361,6 +370,20 @@ export class VscodeTerminalManager implements ITerminalManager {
 
 	setTerminalOutputLineLimit(limit: number): void {
 		this.terminalOutputLineLimit = limit
+	}
+
+	/**
+	 * Path of the shell that commands are typed into in the integrated terminal.
+	 * Resolves the configured profile the same way new terminals are created
+	 * ("default" falls back to VS Code's configured shell).
+	 */
+	getInteractiveShellPath(): string | undefined {
+		try {
+			return getShellForProfile(this.defaultTerminalProfile)
+		} catch (error) {
+			Logger.error("[TerminalManager] Failed to resolve the terminal shell path", error)
+			return undefined
+		}
 	}
 
 	public processOutput(outputLines: string[], overrideLimit?: number): string {

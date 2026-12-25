@@ -404,6 +404,135 @@ describe("TerminalProcess (Integration Tests)", () => {
 		})
 	})
 
+	// terminate() is what lets the user stop a command that never completes, e.g. a shell left at a
+	// continuation prompt by an unclosed quote.
+	describe("terminate", () => {
+		// A stream that produces no output and does not end until release() is called
+		function createHangingStream() {
+			let release: () => void = () => {}
+			const gate = new Promise<void>((resolve) => {
+				release = resolve
+			})
+			return {
+				release,
+				stream: {
+					async *[Symbol.asyncIterator](): AsyncGenerator<string> {
+						await gate
+					},
+				},
+			}
+		}
+
+		function countEmits(emitSpy: sinon.SinonSpy, event: string): number {
+			return emitSpy.getCalls().filter((call) => call.args[0] === event).length
+		}
+
+		it("should interrupt the terminal and release waiters when the command never completes", async () => {
+			const terminal = TerminalRegistry.createTerminal().terminal
+			createdTerminals.push(terminal)
+
+			const hanging = createHangingStream()
+			sandbox.stub(terminal, "shellIntegration").get(() => ({
+				executeCommand: sandbox.stub().returns({ read: () => hanging.stream }),
+			}))
+			const sendTextStub = sandbox.stub(terminal, "sendText")
+			const emitSpy = sandbox.spy(process, "emit") as sinon.SinonSpy
+
+			// Not awaited: the command produces no output and never finishes on its own
+			const runPromise = process.run(terminal, 'git commit -m "unclosed')
+			await Promise.resolve()
+
+			countEmits(emitSpy, "completed").should.equal(0)
+			process.wasTerminated.should.be.false()
+
+			process.terminate()
+
+			// Ctrl+C is sent without a trailing newline
+			sendTextStub.calledWith("\u0003", false).should.be.true()
+			countEmits(emitSpy, "completed").should.equal(1)
+			countEmits(emitSpy, "continue").should.equal(1)
+			process.wasTerminated.should.be.true()
+			process.isHot.should.be.false()
+			process.getCompletionDetails().signal!.should.equal("SIGINT")
+
+			// When the stream ends afterwards, run() must not emit the events a second time
+			hanging.release()
+			await runPromise
+			countEmits(emitSpy, "completed").should.equal(1)
+			countEmits(emitSpy, "continue").should.equal(1)
+		})
+
+		it("should not emit completion twice for terminals without shell integration", async () => {
+			const terminal = vscode.window.createTerminal({ name: "Test Terminal" })
+			createdTerminals.push(terminal)
+
+			sandbox.stub(terminal, "shellIntegration").get(() => undefined)
+			const sendTextStub = sandbox.stub(terminal, "sendText")
+			const emitSpy = sandbox.spy(process, "emit") as sinon.SinonSpy
+
+			const runPromise = process.run(terminal, "test-command")
+			await Promise.resolve()
+
+			process.terminate()
+			sendTextStub.calledWith("\u0003", false).should.be.true()
+			countEmits(emitSpy, "completed").should.equal(1)
+
+			await sandbox.clock.tickAsync(3000)
+			await runPromise
+
+			countEmits(emitSpy, "completed").should.equal(1)
+			countEmits(emitSpy, "continue").should.equal(1)
+			countEmits(emitSpy, "no_shell_integration").should.equal(0)
+		})
+
+		it("should not start the command when terminated before it runs", async () => {
+			const terminal = TerminalRegistry.createTerminal().terminal
+			createdTerminals.push(terminal)
+
+			const mockExecuteCommand = sandbox.stub().returns({ read: () => createMockStream(["echo test", "output"]) })
+			sandbox.stub(terminal, "shellIntegration").get(() => ({ executeCommand: mockExecuteCommand }))
+			const sendTextStub = sandbox.stub(terminal, "sendText")
+			const emitSpy = sandbox.spy(process, "emit") as sinon.SinonSpy
+
+			// e.g. stopped while the manager was still waiting for shell integration
+			process.terminate()
+			process.waitForShellIntegration.should.be.false()
+			countEmits(emitSpy, "completed").should.equal(1)
+
+			await process.run(terminal, "echo test")
+
+			mockExecuteCommand.called.should.be.false()
+			sendTextStub.called.should.be.false()
+			countEmits(emitSpy, "completed").should.equal(1)
+		})
+
+		it("should only act once when terminate is called repeatedly", async () => {
+			const terminal = TerminalRegistry.createTerminal().terminal
+			createdTerminals.push(terminal)
+
+			const hanging = createHangingStream()
+			sandbox.stub(terminal, "shellIntegration").get(() => ({
+				executeCommand: sandbox.stub().returns({ read: () => hanging.stream }),
+			}))
+			const sendTextStub = sandbox.stub(terminal, "sendText")
+			const emitSpy = sandbox.spy(process, "emit") as sinon.SinonSpy
+
+			const runPromise = process.run(terminal, "sleep 1000")
+			await Promise.resolve()
+
+			process.terminate()
+			process.terminate()
+			process.terminate()
+
+			sendTextStub.callCount.should.equal(1)
+			countEmits(emitSpy, "completed").should.equal(1)
+			countEmits(emitSpy, "continue").should.equal(1)
+
+			hanging.release()
+			await runPromise
+		})
+	})
+
 	// The following tests are shared with the unit tests to ensure consistent behavior
 	it("should emit line for remaining buffer when emitRemainingBufferIfListening is called", () => {
 		// Access private properties via type assertion

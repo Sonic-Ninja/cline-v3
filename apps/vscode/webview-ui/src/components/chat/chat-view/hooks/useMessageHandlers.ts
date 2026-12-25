@@ -260,6 +260,18 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 					break
 				}
 
+				case "stop_command": {
+					// Stops only the running command. The task is not cancelled: the agent gets a
+					// "cancelled by the user" tool result and the conversation continues.
+					try {
+						await TaskServiceClient.cancelBackgroundCommand(EmptyRequest.create({}))
+					} catch (error) {
+						console.error("Failed to stop command:", error)
+						setResponseError((error as Error).message)
+					}
+					break
+				}
+
 				case "utility":
 					switch (clineAsk) {
 						case "condense":
