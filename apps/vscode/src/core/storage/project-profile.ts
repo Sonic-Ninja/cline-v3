@@ -101,6 +101,175 @@ export function getProjectProfilePath(workspacePath: string): string {
 	return path.join(workspacePath, PROJECT_PROFILE_DIR, PROJECT_PROFILE_FILENAME)
 }
 
+// ---------------------------------------------------------------------------
+// Dynamic token resolution (${git.branch}, ${git.repo})
+// ---------------------------------------------------------------------------
+
+/** Pattern for dynamic tokens allowed in projectId and meta values. */
+const PROFILE_TOKEN_PATTERN = /\$\{(git\.branch|git\.repo)\}/g
+
+interface GitDirs {
+	/** Directory containing HEAD for the current checkout (worktree-aware). */
+	gitDir: string
+	/** Directory containing config/refs shared across worktrees. */
+	commonDir: string
+}
+
+/**
+ * Resolve the git directories for a workspace, handling linked worktrees
+ * where `.git` is a file containing `gitdir: <path>`. Returns undefined when
+ * the workspace is not a git checkout. Reads the filesystem directly — no
+ * `git` subprocess is spawned.
+ */
+async function resolveGitDirs(workspacePath: string): Promise<GitDirs | undefined> {
+	const dotGit = path.join(workspacePath, ".git")
+	let gitDir: string
+	try {
+		const stat = await fs.stat(dotGit)
+		if (stat.isDirectory()) {
+			gitDir = dotGit
+		} else {
+			// Linked worktree: `.git` is a file "gitdir: /path/to/main/.git/worktrees/<name>"
+			const contents = await fs.readFile(dotGit, "utf8")
+			const match = contents.match(/^gitdir:\s*(.+)\s*$/m)
+			if (!match) {
+				return undefined
+			}
+			gitDir = path.resolve(workspacePath, match[1].trim())
+		}
+	} catch {
+		return undefined
+	}
+	// Worktree git dirs contain a `commondir` file pointing at the shared .git
+	let commonDir = gitDir
+	try {
+		const commondirContents = await fs.readFile(path.join(gitDir, "commondir"), "utf8")
+		commonDir = path.resolve(gitDir, commondirContents.trim())
+	} catch {
+		// No commondir file — primary checkout; gitDir is the common dir.
+	}
+	return { gitDir, commonDir }
+}
+
+/**
+ * Absolute path of the git HEAD file for a workspace (worktree-aware), or
+ * undefined when the workspace is not a git checkout. Exposed so callers
+ * (StateManager) can watch it and re-resolve profile tokens on branch switch.
+ */
+export async function getGitHeadPath(workspacePath: string): Promise<string | undefined> {
+	const dirs = await resolveGitDirs(workspacePath)
+	return dirs ? path.join(dirs.gitDir, "HEAD") : undefined
+}
+
+/** Read the current branch name, or a short commit hash when HEAD is detached. */
+async function readGitBranch(dirs: GitDirs): Promise<string | undefined> {
+	try {
+		const head = (await fs.readFile(path.join(dirs.gitDir, "HEAD"), "utf8")).trim()
+		const refMatch = head.match(/^ref:\s*refs\/heads\/(.+)$/)
+		if (refMatch) {
+			return refMatch[1]
+		}
+		// Detached HEAD — a raw commit hash
+		if (/^[0-9a-f]{40}$/i.test(head)) {
+			return head.slice(0, 8)
+		}
+		return undefined
+	} catch {
+		return undefined
+	}
+}
+
+/** Parse "owner/repo" from the origin remote URL in the shared git config. */
+async function readGitRepo(dirs: GitDirs): Promise<string | undefined> {
+	let config: string
+	try {
+		config = await fs.readFile(path.join(dirs.commonDir, "config"), "utf8")
+	} catch {
+		return undefined
+	}
+	// Find the [remote "origin"] section, then its url line
+	const sectionMatch = config.match(/\[remote "origin"\]([^[]*)/)
+	if (!sectionMatch) {
+		return undefined
+	}
+	const urlMatch = sectionMatch[1].match(/^\s*url\s*=\s*(.+)\s*$/m)
+	if (!urlMatch) {
+		return undefined
+	}
+	const url = urlMatch[1].trim()
+	// ssh: git@host:owner/repo.git | https: https://host/owner/repo.git
+	const pathMatch = url.match(/[:/]([^:/]+\/[^:/]+?)(?:\.git)?\/?$/)
+	return pathMatch ? pathMatch[1] : undefined
+}
+
+/**
+ * Resolve `${git.branch}` / `${git.repo}` tokens in projectId and meta values.
+ * Git state is read once per call directly from the filesystem (no subprocess).
+ * An entry whose tokens cannot be resolved is dropped with a warning — a
+ * literal "${git.branch}" is never sent to Bedrock.
+ */
+export async function resolveProfileTokens(profile: ProjectProfile, workspacePath: string): Promise<ProjectProfile> {
+	const usesTokens = (value: string | undefined): boolean => {
+		if (!value) {
+			return false
+		}
+		PROFILE_TOKEN_PATTERN.lastIndex = 0
+		return PROFILE_TOKEN_PATTERN.test(value)
+	}
+	const hasAnyToken = usesTokens(profile.projectId) || Object.values(profile.meta ?? {}).some((v) => usesTokens(v))
+	if (!hasAnyToken) {
+		return profile
+	}
+
+	const dirs = await resolveGitDirs(workspacePath)
+	const tokenValues: Record<string, string | undefined> = {
+		"git.branch": dirs ? await readGitBranch(dirs) : undefined,
+		"git.repo": dirs ? await readGitRepo(dirs) : undefined,
+	}
+
+	/** Returns the resolved string, or undefined when any token is unresolvable. */
+	const resolve = (value: string): string | undefined => {
+		let failed = false
+		const resolved = value.replace(PROFILE_TOKEN_PATTERN, (_match, token: string) => {
+			const tokenValue = tokenValues[token]
+			if (tokenValue === undefined) {
+				failed = true
+				return ""
+			}
+			return tokenValue
+		})
+		return failed ? undefined : resolved
+	}
+
+	const result: ProjectProfile = { ...profile }
+	if (profile.projectId && usesTokens(profile.projectId)) {
+		const resolved = resolve(profile.projectId)
+		if (resolved) {
+			result.projectId = resolved
+		} else {
+			Logger.warn(`[ProjectProfile] projectId "${profile.projectId}" has unresolvable git tokens; dropping projectId`)
+			delete result.projectId
+		}
+	}
+	if (profile.meta) {
+		const meta: Record<string, string> = {}
+		for (const [key, value] of Object.entries(profile.meta)) {
+			if (!usesTokens(value)) {
+				meta[key] = value
+				continue
+			}
+			const resolved = resolve(value)
+			if (resolved !== undefined) {
+				meta[key] = resolved
+			} else {
+				Logger.warn(`[ProjectProfile] meta.${key} "${value}" has unresolvable git tokens; dropping entry`)
+			}
+		}
+		result.meta = meta
+	}
+	return result
+}
+
 /**
  * Validate and normalize a parsed project.json object.
  * Invalid fields are dropped with a warning rather than failing the whole profile.
@@ -200,12 +369,12 @@ export async function loadProjectProfile(workspacePath: string | undefined): Pro
 	}
 	try {
 		const raw = JSON.parse(contents)
-		const profile = validateProjectProfile(raw, profilePath)
-		if (profile) {
-			Logger.log(
-				`[ProjectProfile] Loaded ${profilePath}` + (profile.projectId ? ` (projectId: ${profile.projectId})` : ""),
-			)
+		const validated = validateProjectProfile(raw, profilePath)
+		if (!validated) {
+			return undefined
 		}
+		const profile = await resolveProfileTokens(validated, workspacePath)
+		Logger.log(`[ProjectProfile] Loaded ${profilePath}` + (profile.projectId ? ` (projectId: ${profile.projectId})` : ""))
 		return profile
 	} catch (error) {
 		Logger.error(`[ProjectProfile] Failed to parse ${profilePath}; ignoring profile`, error)

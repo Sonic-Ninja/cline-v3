@@ -53,6 +53,13 @@ A project may commit `<workspace>/.evercline/project.json`:
   omitted, global skills/rules follow the user's normal toggles. Project-local
   skills and `.clinerules/` content are never restricted by the whitelist.
 - `meta` is a free-form string map merged into Bedrock `requestMetadata`.
+- **Dynamic tokens**: `projectId` and `meta` values may contain `${git.branch}`
+  and `${git.repo}` tokens, resolved at load time by reading the workspace's
+  `.git/HEAD` and git config directly from the filesystem (worktree-aware, no
+  `git` subprocess). An entry with unresolvable tokens is dropped with a
+  warning — a literal `${...}` is never sent to Bedrock. StateManager also
+  watches `.git/HEAD` so a branch switch re-resolves tokens mid-session
+  (and the controller rebuilds the active task's API handler).
 - Loader: `src/core/storage/project-profile.ts` (validation is fail-open per
   field; a malformed file is logged and ignored, never breaks startup).
 

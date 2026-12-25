@@ -4,13 +4,33 @@ import * as path from "path"
 import should from "should"
 import {
 	buildProjectRequestMetadata,
+	getGitHeadPath,
 	getProjectProfilePath,
 	loadProjectProfile,
 	PROJECT_PROFILE_DIR,
 	PROJECT_PROFILE_FILENAME,
+	resolveProfileTokens,
 	sanitizeRequestMetadata,
 	validateProjectProfile,
 } from "../project-profile"
+
+/**
+ * Write a minimal fake .git directory for token-resolution tests.
+ * When `branch` is set, HEAD points at refs/heads/<branch>; otherwise HEAD
+ * contains `detachedHash` (detached HEAD).
+ */
+async function writeGitDir(
+	workspacePath: string,
+	branch: string | undefined,
+	originUrl: string,
+	detachedHash?: string,
+): Promise<void> {
+	const gitDir = path.join(workspacePath, ".git")
+	await fs.mkdir(gitDir, { recursive: true })
+	const head = branch ? `ref: refs/heads/${branch}\n` : `${detachedHash}\n`
+	await fs.writeFile(path.join(gitDir, "HEAD"), head, "utf8")
+	await fs.writeFile(path.join(gitDir, "config"), `[core]\n\tbare = false\n[remote "origin"]\n\turl = ${originUrl}\n`, "utf8")
+}
 
 describe("project-profile", () => {
 	describe("validateProjectProfile", () => {
@@ -173,6 +193,106 @@ describe("project-profile", () => {
 			await fs.writeFile(profilePath, "{ not valid json", "utf8")
 
 			should(await loadProjectProfile(tmpDir)).be.undefined()
+		})
+
+		it("should resolve git tokens when loading a profile", async () => {
+			await writeGitDir(tmpDir, "feat/tracking", "git@github.com:Sonic-Web-Dev/evercline.git")
+			const profilePath = getProjectProfilePath(tmpDir)
+			await fs.mkdir(path.dirname(profilePath), { recursive: true })
+			await fs.writeFile(
+				profilePath,
+				JSON.stringify({
+					projectId: "evercline",
+					meta: { branch: "${git.branch}", repo: "${git.repo}" },
+				}),
+				"utf8",
+			)
+
+			const profile = await loadProjectProfile(tmpDir)
+			should(profile).not.be.undefined()
+			profile!.meta!.branch.should.equal("feat/tracking")
+			profile!.meta!.repo.should.equal("Sonic-Web-Dev/evercline")
+		})
+	})
+
+	describe("resolveProfileTokens", () => {
+		let tmpDir: string
+
+		beforeEach(async () => {
+			tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "evercline-token-test-"))
+		})
+
+		afterEach(async () => {
+			await fs.rm(tmpDir, { recursive: true, force: true })
+		})
+
+		it("should return the profile unchanged when no tokens are present", async () => {
+			const profile = { projectId: "static", meta: { team: "platform" } }
+			const resolved = await resolveProfileTokens(profile, tmpDir)
+			resolved.should.deepEqual(profile)
+		})
+
+		it("should resolve ${git.branch} and ${git.repo} in a normal repo", async () => {
+			await writeGitDir(tmpDir, "feat/project-profile", "https://github.com/Sonic-Web-Dev/evercline.git")
+			const resolved = await resolveProfileTokens(
+				{ projectId: "${git.repo}", meta: { branch: "${git.branch}" } },
+				tmpDir,
+			)
+			resolved.projectId!.should.equal("Sonic-Web-Dev/evercline")
+			resolved.meta!.branch.should.equal("feat/project-profile")
+		})
+
+		it("should parse ssh remote URLs", async () => {
+			await writeGitDir(tmpDir, "main", "git@github.com:owner/repo.git")
+			const resolved = await resolveProfileTokens({ meta: { repo: "${git.repo}" } }, tmpDir)
+			resolved.meta!.repo.should.equal("owner/repo")
+		})
+
+		it("should resolve a short commit hash when HEAD is detached", async () => {
+			await writeGitDir(tmpDir, undefined, "git@github.com:owner/repo.git", "0123456789abcdef0123456789abcdef01234567")
+			const resolved = await resolveProfileTokens({ meta: { branch: "${git.branch}" } }, tmpDir)
+			resolved.meta!.branch.should.equal("01234567")
+		})
+
+		it("should resolve tokens through a linked worktree .git file", async () => {
+			// Primary repo holds the shared config
+			const primary = path.join(tmpDir, "primary")
+			await writeGitDir(primary, "main", "git@github.com:owner/repo.git")
+			// Worktree git dir lives under primary/.git/worktrees/wt
+			const worktreeGitDir = path.join(primary, ".git", "worktrees", "wt")
+			await fs.mkdir(worktreeGitDir, { recursive: true })
+			await fs.writeFile(path.join(worktreeGitDir, "HEAD"), "ref: refs/heads/feat/wt-branch\n", "utf8")
+			await fs.writeFile(path.join(worktreeGitDir, "commondir"), "../..\n", "utf8")
+			// Workspace is the linked worktree: .git is a file pointing at the gitdir
+			const worktree = path.join(tmpDir, "wt")
+			await fs.mkdir(worktree, { recursive: true })
+			await fs.writeFile(path.join(worktree, ".git"), `gitdir: ${worktreeGitDir}\n`, "utf8")
+
+			const resolved = await resolveProfileTokens(
+				{ meta: { branch: "${git.branch}", repo: "${git.repo}" } },
+				worktree,
+			)
+			resolved.meta!.branch.should.equal("feat/wt-branch")
+			resolved.meta!.repo.should.equal("owner/repo")
+
+			const headPath = await getGitHeadPath(worktree)
+			should(headPath).not.be.undefined()
+			headPath!.should.equal(path.join(worktreeGitDir, "HEAD"))
+		})
+
+		it("should drop entries with unresolvable tokens instead of sending them literally", async () => {
+			// No .git directory at all
+			const resolved = await resolveProfileTokens(
+				{ projectId: "${git.repo}", meta: { branch: "${git.branch}", team: "platform" } },
+				tmpDir,
+			)
+			should(resolved.projectId).be.undefined()
+			should(resolved.meta!.branch).be.undefined()
+			resolved.meta!.team.should.equal("platform")
+		})
+
+		it("should return undefined from getGitHeadPath for a non-git workspace", async () => {
+			should(await getGitHeadPath(tmpDir)).be.undefined()
 		})
 	})
 

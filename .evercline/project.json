@@ -1,0 +1,12 @@
+{
+	"projectId": "evercline",
+	"meta": {
+		"repo": "${git.repo}",
+		"upstream": "cline/cline",
+		"branch": "${git.branch}",
+		"team": "sonic-web-dev",
+		"env": "dev",
+		"costCenter": "engineering",
+		"component": "vscode-extension"
+	}
+}

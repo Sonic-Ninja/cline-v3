@@ -28,7 +28,7 @@ import {
 	writeTaskSettingsToStorage,
 } from "./disk"
 import { STATE_MANAGER_NOT_INITIALIZED } from "./error-messages"
-import { getProjectProfilePath, loadProjectProfile, type ProjectProfile } from "./project-profile"
+import { getGitHeadPath, getProjectProfilePath, loadProjectProfile, type ProjectProfile } from "./project-profile"
 import { filterAllowedRemoteConfigFields } from "./remote-config/utils"
 import { readGlobalStateFromStorage, readSecretsFromStorage, readWorkspaceStateFromStorage } from "./utils/state-helpers"
 export interface PersistenceErrorEvent {
@@ -115,6 +115,8 @@ export class StateManager {
 	private readonly PERSISTENCE_DELAY_MS = 500
 	private taskHistoryWatcher: FSWatcher | null = null
 	private projectProfileWatcher: FSWatcher | null = null
+	/** Watches the workspace's .git/HEAD so ${git.branch} profile tokens re-resolve on branch switch. */
+	private gitHeadWatcher: FSWatcher | null = null
 	/** Monotonic counter used to discard stale async project-profile reloads. */
 	private projectProfileLoadGeneration = 0
 	private agentConfigLoader?: AgentConfigLoader
@@ -612,10 +614,14 @@ export class StateManager {
 			}
 			const profilePath = getProjectProfilePath(workspacePath)
 
-			// Close any existing watcher before creating a new one
+			// Close any existing watchers before creating new ones
 			if (this.projectProfileWatcher) {
 				this.projectProfileWatcher.close()
 				this.projectProfileWatcher = null
+			}
+			if (this.gitHeadWatcher) {
+				this.gitHeadWatcher.close()
+				this.gitHeadWatcher = null
 			}
 
 			this.projectProfileWatcher = chokidar.watch(profilePath, {
@@ -656,6 +662,27 @@ export class StateManager {
 				// between the initial loadProjectProfile() and watcher readiness.
 				.on("ready", () => syncProjectProfileFromDisk())
 				.on("error", (error) => Logger.error("[StateManager] ProjectProfile watcher error:", error))
+
+			// Watch the workspace's git HEAD (worktree-aware) so dynamic profile
+			// tokens such as ${git.branch} re-resolve when the user switches
+			// branches mid-session. The sync is a no-op when nothing changed.
+			getGitHeadPath(workspacePath)
+				.then((gitHeadPath) => {
+					if (!gitHeadPath || this.gitHeadWatcher) {
+						return
+					}
+					this.gitHeadWatcher = chokidar.watch(gitHeadPath, {
+						persistent: true,
+						ignoreInitial: true,
+						atomic: true,
+						awaitWriteFinish: { stabilityThreshold: 300, pollInterval: 100 },
+					})
+					this.gitHeadWatcher
+						.on("add", () => syncProjectProfileFromDisk())
+						.on("change", () => syncProjectProfileFromDisk())
+						.on("error", (error) => Logger.error("[StateManager] Git HEAD watcher error:", error))
+				})
+				.catch((err) => Logger.error("[StateManager] Failed to set up git HEAD watcher:", err))
 		} catch (err) {
 			Logger.error("[StateManager] Failed to set up project profile watcher:", err)
 		}
@@ -815,6 +842,10 @@ export class StateManager {
 		if (this.projectProfileWatcher) {
 			await this.projectProfileWatcher.close()
 			this.projectProfileWatcher = null
+		}
+		if (this.gitHeadWatcher) {
+			await this.gitHeadWatcher.close()
+			this.gitHeadWatcher = null
 		}
 		if (this.agentConfigLoader) {
 			await this.agentConfigLoader.dispose()
