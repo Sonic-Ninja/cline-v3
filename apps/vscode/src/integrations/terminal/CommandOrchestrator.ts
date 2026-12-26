@@ -57,6 +57,7 @@ export async function orchestrateCommandExecution(
 ): Promise<OrchestrationResult> {
 	const {
 		timeoutSeconds,
+		commandTs,
 		onOutputLine,
 		showShellIntegrationSuggestion,
 		onProceedWhileRunning,
@@ -100,11 +101,17 @@ export async function orchestrateCommandExecution(
 	const clearCommandState = async () => {
 		callbacks.updateBackgroundCommandState(false)
 
-		// Mark the command message as completed
+		// Mark this command's own message as completed. An earlier command that was left running can
+		// finish after a newer command has started, so "the latest command message" may belong to a
+		// different command that is still running. The latest message is only used when this
+		// command's message is not known (e.g. a command run without a chat message).
 		const clineMessages = callbacks.getClineMessages()
-		const lastCommandIndex = findLastIndex(clineMessages, (m) => m.ask === "command" || m.say === "command")
-		if (lastCommandIndex !== -1) {
-			await callbacks.updateClineMessage(lastCommandIndex, {
+		const commandIndex = findLastIndex(
+			clineMessages,
+			(m) => (m.ask === "command" || m.say === "command") && (commandTs === undefined || m.ts === commandTs),
+		)
+		if (commandIndex !== -1) {
+			await callbacks.updateClineMessage(commandIndex, {
 				commandCompleted: true,
 			})
 		}

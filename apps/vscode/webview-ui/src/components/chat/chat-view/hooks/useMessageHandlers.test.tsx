@@ -5,7 +5,9 @@ import { SlashServiceClient, TaskServiceClient } from "@/services/grpc-client"
 import { useChatState } from "./useChatState"
 import { useMessageHandlers } from "./useMessageHandlers"
 
-vi.mock("@/context/ExtensionStateContext", () => ({ useExtensionState: () => ({ backgroundCommandRunning: false }) }))
+const extensionState = vi.hoisted(() => ({ backgroundCommandRunning: false }))
+
+vi.mock("@/context/ExtensionStateContext", () => ({ useExtensionState: () => extensionState }))
 vi.mock("@/services/grpc-client", () => ({
 	TaskServiceClient: {
 		askResponse: vi.fn(),
@@ -30,6 +32,7 @@ const useHandlers = (message: ClineMessage) => {
 }
 beforeEach(() => {
 	vi.clearAllMocks()
+	extensionState.backgroundCommandRunning = false
 	vi.mocked(TaskServiceClient.askResponse).mockResolvedValue({})
 	vi.mocked(TaskServiceClient.cancelTask).mockResolvedValue({})
 	vi.mocked(TaskServiceClient.cancelBackgroundCommand).mockResolvedValue({})
@@ -108,32 +111,71 @@ describe("webview ask response producers", () => {
 			result.current.state.setSelectedFiles(["file"])
 		})
 		vi.mocked(TaskServiceClient.askResponse).mockRejectedValueOnce(new Error("Stale ask"))
-		await act(async () => { await result.current.handlers.handleSendMessage("keep feedback", ["image"], ["file"]) })
+		await act(async () => {
+			await result.current.handlers.handleSendMessage("keep feedback", ["image"], ["file"])
+		})
 		expect(result.current.state.inputValue).toBe("keep feedback")
 		expect(result.current.state.selectedImages).toEqual(["image"])
 		expect(result.current.state.selectedFiles).toEqual(["file"])
 		expect(result.current.handlers.responseError).toMatch(/Review the current request/)
 	})
 
-	it("stops only the running command, without cancelling the task or answering the ask", async () => {
-		const { result } = renderHook(() => useHandlers(prompt("command")))
+	it("stops only the displayed command, without cancelling the task or answering the ask", async () => {
+		const { result } = renderHook(() => useHandlers(prompt("command", { ts: 42 })))
 		await act(async () => {
 			await result.current.handlers.executeButtonAction("stop_command")
 		})
 		expect(TaskServiceClient.cancelBackgroundCommand).toHaveBeenCalledTimes(1)
+		// The request names the command by the timestamp of its message
+		expect(TaskServiceClient.cancelBackgroundCommand).toHaveBeenCalledWith(expect.objectContaining({ commandTs: 42 }))
 		expect(TaskServiceClient.cancelTask).not.toHaveBeenCalled()
 		expect(TaskServiceClient.askResponse).not.toHaveBeenCalled()
 		expect(result.current.handlers.responseError).toBeUndefined()
 	})
 
-	it("reports an error when stopping the command fails, without cancelling the task", async () => {
-		vi.mocked(TaskServiceClient.cancelBackgroundCommand).mockRejectedValueOnce(new Error("stop failed"))
-		const { result } = renderHook(() => useHandlers(prompt("command")))
+	it("stops nothing for the footer action when the displayed message is not a command", async () => {
+		const { result } = renderHook(() => useHandlers(prompt("command_output")))
 		await act(async () => {
 			await result.current.handlers.executeButtonAction("stop_command")
 		})
+		expect(TaskServiceClient.cancelBackgroundCommand).not.toHaveBeenCalled()
+		expect(TaskServiceClient.cancelTask).not.toHaveBeenCalled()
+	})
+
+	it("stops the command a row names, whatever message is displayed last", async () => {
+		// The last message belongs to a later command (ts 10). The row of an earlier command (ts 3) is clicked.
+		const { result } = renderHook(() => useHandlers(prompt("command")))
+		await act(async () => {
+			await result.current.handlers.stopCommand(3)
+		})
+		expect(TaskServiceClient.cancelBackgroundCommand).toHaveBeenCalledTimes(1)
+		expect(TaskServiceClient.cancelBackgroundCommand).toHaveBeenCalledWith(expect.objectContaining({ commandTs: 3 }))
+		expect(TaskServiceClient.cancelTask).not.toHaveBeenCalled()
+	})
+
+	it("reports a failed stop to the caller and as an error, without cancelling the task", async () => {
+		vi.mocked(TaskServiceClient.cancelBackgroundCommand).mockRejectedValueOnce(new Error("stop failed"))
+		const { result } = renderHook(() => useHandlers(prompt("command")))
+		// The action must reject so the footer buttons re-enable and the user can retry
+		await act(async () => {
+			await expect(result.current.handlers.executeButtonAction("stop_command")).rejects.toThrow("stop failed")
+		})
 		expect(TaskServiceClient.cancelTask).not.toHaveBeenCalled()
 		expect(result.current.handlers.responseError).toBe("stop failed")
+	})
+
+	it("clears the error of a failed stop once a retry succeeds", async () => {
+		vi.mocked(TaskServiceClient.cancelBackgroundCommand).mockRejectedValueOnce(new Error("stop failed"))
+		const { result } = renderHook(() => useHandlers(prompt("command")))
+		await act(async () => {
+			await expect(result.current.handlers.stopCommand(10)).rejects.toThrow("stop failed")
+		})
+		expect(result.current.handlers.responseError).toBe("stop failed")
+
+		await act(async () => {
+			await result.current.handlers.stopCommand(10)
+		})
+		expect(result.current.handlers.responseError).toBeUndefined()
 	})
 
 	it("cancels the whole task for the cancel action", async () => {
@@ -141,6 +183,19 @@ describe("webview ask response producers", () => {
 		await act(async () => {
 			await result.current.handlers.executeButtonAction("cancel")
 		})
+		expect(TaskServiceClient.cancelTask).toHaveBeenCalledTimes(1)
+		// No command is reported as running, so there is no command to cancel first
+		expect(TaskServiceClient.cancelBackgroundCommand).not.toHaveBeenCalled()
+	})
+
+	it("cancels commands without naming one when cancelling the whole task", async () => {
+		extensionState.backgroundCommandRunning = true
+		const { result } = renderHook(() => useHandlers(prompt("command")))
+		await act(async () => {
+			await result.current.handlers.executeButtonAction("cancel")
+		})
+		expect(TaskServiceClient.cancelBackgroundCommand).toHaveBeenCalledTimes(1)
+		expect(vi.mocked(TaskServiceClient.cancelBackgroundCommand).mock.calls[0][0].commandTs).toBeUndefined()
 		expect(TaskServiceClient.cancelTask).toHaveBeenCalledTimes(1)
 	})
 

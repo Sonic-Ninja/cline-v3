@@ -553,12 +553,13 @@ export class Task {
 			resolvePendingAsk: (response, identity) => {
 				void this.handleWebviewAskResponse(response as ClineAskResponse, undefined, undefined, undefined, identity)
 			},
-			updateBackgroundCommandState: (isRunning: boolean) =>
-				this.controller.updateBackgroundCommandState(isRunning, this.taskId),
+			updateBackgroundCommandState: (isRunning: boolean, runningCommandTs?: number[]) =>
+				this.controller.updateBackgroundCommandState(isRunning, this.taskId, runningCommandTs),
 			updateClineMessage: async (index: number, updates: { commandCompleted?: boolean; text?: string }) => {
 				await this.messageStateHandler.updateClineMessage(index, updates)
 			},
-			getClineMessages: () => this.messageStateHandler.getClineMessages() as Array<{ ask?: string; say?: string }>,
+			getClineMessages: () =>
+				this.messageStateHandler.getClineMessages() as Array<{ ask?: string; say?: string; text?: string; ts?: number }>,
 			addToUserMessageContent: (content: { type: string; text: string }) => {
 				// Cast to ClineTextContentBlock which is compatible with ClineContent
 				this.taskState.userMessageContent.push({ type: "text", text: content.text } as ClineTextContentBlock)
@@ -1806,11 +1807,13 @@ export class Task {
 	}
 
 	/**
-	 * Cancel a background command that is running in the background
+	 * Cancel running commands.
+	 * @param commandTs Timestamp of the chat message of the command to stop. When omitted, every
+	 * command the task is waiting on and every background-exec command is cancelled.
 	 * @returns true if a command was cancelled, false if no command was running
 	 */
-	public async cancelBackgroundCommand(): Promise<boolean> {
-		return this.commandExecutor.cancelBackgroundCommand()
+	public async cancelBackgroundCommand(commandTs?: number): Promise<boolean> {
+		return this.commandExecutor.cancelBackgroundCommand(commandTs)
 	}
 
 	/**

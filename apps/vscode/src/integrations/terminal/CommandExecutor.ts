@@ -29,6 +29,26 @@ import type {
 } from "./types"
 
 /**
+ * A command started by this executor that has not completed yet.
+ */
+interface RunningCommand {
+	process: TerminalProcessResultPromise
+	command: string
+	/** Timestamp of the command's chat message. Undefined when the command has none (e.g. subagent commands). */
+	commandTs?: number
+	/** True when the command runs in the standalone (background exec) terminal */
+	useStandalone: boolean
+	/** True while execute() is still waiting for this command */
+	awaited: boolean
+	/** Set when a stop is requested while execute() is waiting, so execute() reports the cancellation */
+	cancelled: boolean
+	/** Id of the tracked background command, once the standalone manager has taken the command over */
+	backgroundId?: string
+}
+
+const isCommandMessage = (message: { ask?: string; say?: string }) => message.ask === "command" || message.say === "command"
+
+/**
  * CommandExecutor - Unified command executor for all terminal modes.
  *
  * Uses the shared CommandOrchestrator for common logic and delegates
@@ -43,11 +63,10 @@ export class CommandExecutor {
 	private standaloneManager: StandaloneTerminalManager
 	private callbacks: CommandExecutorCallbacks
 
-	// Track the currently executing foreground process for cancellation
-	private currentProcess: TerminalProcessResultPromise | null = null
-
-	// Flag to track if the current command was cancelled externally
-	private wasCancelledExternally = false
+	// Every command that has been started and has not completed yet. A command stays here after
+	// execute() returns if it was left running ("Proceed While Running" or a timeout), so that it
+	// can still be identified and stopped while later commands run.
+	private runningCommands = new Set<RunningCommand>()
 
 	// Track shell integration warnings to determine when to show background terminal suggestion
 	private shellIntegrationWarningTracker: ShellIntegrationWarningTracker = {
@@ -121,24 +140,39 @@ export class CommandExecutor {
 			return [false, incompleteCommandError]
 		}
 
+		// Identify the command by its chat message before it can add messages of its own
+		const commandTs = this.resolveCommandTs(options)
+
 		// Get terminal and run command
 		const terminalInfo = await manager.getOrCreateTerminal(this.cwd)
 		terminalInfo.terminal.show()
 		const process = manager.runCommand(terminalInfo, command)
 
-		// Reset cancellation flag and track the current process
-		this.wasCancelledExternally = false
-		this.currentProcess = process
-		const clearCurrentProcess = () => {
-			this.currentProcess = null
+		// Track the command until it completes, not just until this call returns. Each command has
+		// its own entry, so an earlier command finishing cannot untrack a newer one: a hung command
+		// that is no longer tracked could not be stopped or released on task cancel.
+		const running: RunningCommand = { process, command, commandTs, useStandalone, awaited: true, cancelled: false }
+		this.runningCommands.add(running)
+		const untrack = () => {
+			if (this.runningCommands.delete(running)) {
+				this.publishRunningCommands()
+			}
 		}
-		process.once("completed", clearCurrentProcess)
-		process.once("error", clearCurrentProcess)
+		process.once("completed", untrack)
+		process.once("error", untrack)
+
+		// The orchestrator only knows about its own command starting and finishing. Report the state
+		// of all running commands instead, so one command finishing does not hide another that still runs.
+		const callbacks: CommandExecutorCallbacks = {
+			...this.callbacks,
+			updateBackgroundCommandState: () => this.publishRunningCommands(),
+		}
 
 		// Use shared orchestration logic
 		// The StandaloneTerminalManager handles background command tracking internally
-		const result = await orchestrateCommandExecution(process, manager, this.callbacks, {
+		const result = await orchestrateCommandExecution(process, manager, callbacks, {
 			command,
+			commandTs,
 			timeoutSeconds,
 			suppressUserInteraction: options?.suppressUserInteraction,
 			// When "Proceed While Running" is triggered, track the command in the manager
@@ -147,16 +181,19 @@ export class CommandExecutor {
 			onProceedWhileRunning: useStandalone
 				? (existingOutput: string[]) => {
 						const backgroundCmd = this.standaloneManager.trackBackgroundCommand(process, command, existingOutput)
+						running.backgroundId = backgroundCmd.id
 						return { logFilePath: backgroundCmd.logFilePath }
 					}
 				: undefined,
 			showShellIntegrationSuggestion: this.shouldShowBackgroundTerminalSuggestion(),
 			terminalType: useStandalone ? "standalone" : "vscode",
+		}).finally(() => {
+			running.awaited = false
 		})
 
 		// If the command was cancelled externally (via cancel button), return a clear cancellation message
 		// This ensures the AI agent knows the command was cancelled by the user
-		if (this.wasCancelledExternally) {
+		if (running.cancelled) {
 			const outputSoFar =
 				result.outputLines.length > 0
 					? `\nOutput captured before cancellation:\n${manager.processOutput(result.outputLines)}`
@@ -172,60 +209,160 @@ export class CommandExecutor {
 	}
 
 	/**
-	 * Cancel all running commands (both foreground and background).
+	 * Cancel running commands.
 	 *
-	 * This method cancels:
-	 * 1. All detached background commands (those that were "proceeded while running")
-	 * 2. The current foreground process (if one is actively running)
+	 * With a command timestamp, only the command with that chat message is stopped, wherever it
+	 * runs. This is what the Stop button of a command uses.
 	 *
+	 * Without one (task cancel, subagent abort), this cancels:
+	 * 1. Every command a caller is still waiting on
+	 * 2. Every command running in the standalone (background exec) terminal, including detached ones
+	 * A command the user left running in the VS Code terminal is not interrupted in this case.
+	 *
+	 * @param commandTs Timestamp of the chat message of the command to stop
 	 * @returns true if any commands were cancelled, false otherwise
 	 */
-	async cancelBackgroundCommand(): Promise<boolean> {
+	async cancelBackgroundCommand(commandTs?: number): Promise<boolean> {
 		let cancelled = false
+		let matched = false
 
-		// 1. Cancel all detached background commands
-		const runningCommands = this.standaloneManager.getRunningBackgroundCommands()
-		for (const cmd of runningCommands) {
-			if (this.standaloneManager.cancelBackgroundCommand(cmd.id)) {
+		for (const running of [...this.runningCommands]) {
+			const isTarget = commandTs === undefined ? running.awaited || running.useStandalone : running.commandTs === commandTs
+			if (!isTarget) {
+				continue
+			}
+			matched = true
+			if (this.stopRunningCommand(running)) {
 				cancelled = true
-				Logger.info(`Cancelled background command: ${cmd.command}`)
+				Logger.info(`Cancelled command: ${running.command}`)
 			}
 		}
 
-		// 2. Cancel the current foreground process (if any)
-		if (this.currentProcess && typeof (this.currentProcess as any).terminate === "function") {
-			// Set flag so execute() knows the command was cancelled externally
-			this.wasCancelledExternally = true
-			;(this.currentProcess as any).terminate()
-			this.currentProcess = null
-			cancelled = true
-			Logger.info("Cancelled foreground command")
+		if (commandTs === undefined) {
+			// Background commands the standalone manager still reports as running
+			for (const cmd of this.standaloneManager.getRunningBackgroundCommands()) {
+				if (this.standaloneManager.cancelBackgroundCommand(cmd.id)) {
+					cancelled = true
+					Logger.info(`Cancelled background command: ${cmd.command}`)
+				}
+			}
 		}
 
-		// 3. Update UI state and notify user by modifying existing message
-		// We modify the previous command_output message instead of sending a new say()
-		// to avoid interfering with any pending ask() dialogs (which would cause
-		// "Current ask promise was ignored" errors)
+		// Report the running commands whenever one was targeted, not only when it was still running:
+		// a command that had already ended is dropped from the list here too.
+		if (matched || cancelled) {
+			this.publishRunningCommands()
+		}
 		if (cancelled) {
-			this.callbacks.updateBackgroundCommandState(false)
-
-			// Wait for terminal buffers to flush before updating the message
-			// This prevents the cancellation notice from appearing in the middle of output
-			await new Promise((resolve) => setTimeout(resolve, 300))
-
-			// Find the last command_output message and update it
-			const messages = this.callbacks.getClineMessages()
-			const lastCommandOutputIndex = findLastIndex(messages, (m) => m.ask === "command_output")
-			if (lastCommandOutputIndex !== -1) {
-				const existingText = messages[lastCommandOutputIndex].text || ""
-				const cancellationNotice = "\n\nCommand(s) cancelled by user."
-				await this.callbacks.updateClineMessage(lastCommandOutputIndex, {
-					text: existingText + cancellationNotice,
-				})
-			}
+			await this.appendCancellationNotice(commandTs)
 		}
 
 		return cancelled
+	}
+
+	/**
+	 * Stop one running command and stop tracking it.
+	 * @returns true if the command was asked to stop
+	 */
+	private stopRunningCommand(running: RunningCommand): boolean {
+		if (running.backgroundId) {
+			// The standalone manager owns a detached command's log file and timeout, so stop it there
+			this.runningCommands.delete(running)
+			return this.standaloneManager.cancelBackgroundCommand(running.backgroundId)
+		}
+
+		if (typeof running.process.terminate !== "function") {
+			return false
+		}
+
+		// Lets execute() report the cancellation if it is still waiting for this command
+		running.cancelled = running.awaited
+		this.runningCommands.delete(running)
+		try {
+			const termination = running.process.terminate()
+			if (termination instanceof Promise) {
+				termination.catch((error) => Logger.error("Failed to terminate command", error))
+			}
+		} catch (error) {
+			Logger.error("Failed to terminate command", error)
+		}
+		return true
+	}
+
+	/**
+	 * Add a cancellation notice to the output of the cancelled command(s).
+	 *
+	 * An existing command_output message is modified instead of sending a new say(), to avoid
+	 * interfering with any pending ask() dialogs (which would cause "Current ask promise was
+	 * ignored" errors).
+	 *
+	 * @param commandTs The stopped command, or undefined when all commands were cancelled
+	 */
+	private async appendCancellationNotice(commandTs?: number): Promise<void> {
+		// Wait for terminal buffers to flush before updating the message
+		// This prevents the cancellation notice from appearing in the middle of output
+		await new Promise((resolve) => setTimeout(resolve, 300))
+
+		const messages = this.callbacks.getClineMessages()
+		let outputIndex = -1
+		if (commandTs === undefined) {
+			outputIndex = findLastIndex(messages, (m) => m.ask === "command_output")
+		} else {
+			// Only the output shown under the stopped command: the messages between its command
+			// message and the next command message
+			const commandIndex = findLastIndex(messages, (m) => isCommandMessage(m) && m.ts === commandTs)
+			for (let i = commandIndex + 1; commandIndex !== -1 && i < messages.length && !isCommandMessage(messages[i]); i++) {
+				if (messages[i].ask === "command_output" || messages[i].say === "command_output") {
+					outputIndex = i
+				}
+			}
+		}
+
+		if (outputIndex !== -1) {
+			const existingText = messages[outputIndex].text || ""
+			const cancellationNotice = commandTs === undefined ? "\n\nCommand(s) cancelled by user." : "\n\nCommand stopped by user."
+			await this.callbacks.updateClineMessage(outputIndex, {
+				text: existingText + cancellationNotice,
+			})
+		}
+	}
+
+	/**
+	 * Find the chat message of the command that is about to run.
+	 *
+	 * The command tools add the command's message ("command" ask or say) right before they execute
+	 * it, so it is the latest command message. Commands that run without chat messages (subagent
+	 * commands) have none, and a message already owned by a running command is never claimed twice.
+	 */
+	private resolveCommandTs(options?: CommandExecutionOptions): number | undefined {
+		if (options?.suppressUserInteraction) {
+			return undefined
+		}
+		const messages = this.callbacks.getClineMessages()
+		const commandIndex = findLastIndex(messages, isCommandMessage)
+		const commandTs = commandIndex === -1 ? undefined : messages[commandIndex].ts
+		if (commandTs === undefined) {
+			return undefined
+		}
+		for (const running of this.runningCommands) {
+			if (running.commandTs === commandTs) {
+				return undefined
+			}
+		}
+		return commandTs
+	}
+
+	/**
+	 * Report which commands are running, by the timestamps of their chat messages.
+	 */
+	private publishRunningCommands(): void {
+		const runningCommandTs: number[] = []
+		for (const running of this.runningCommands) {
+			if (running.commandTs !== undefined) {
+				runningCommandTs.push(running.commandTs)
+			}
+		}
+		this.callbacks.updateBackgroundCommandState(this.runningCommands.size > 0, runningCommandTs)
 	}
 
 	/**
@@ -250,11 +387,17 @@ export class CommandExecutor {
 	}
 
 	/**
-	 * Check if a foreground command is still being awaited.
+	 * Check if there is a command that cancelBackgroundCommand() without a timestamp would stop:
+	 * one that is still being awaited, or one running in the standalone terminal.
 	 * Used on task abort so a hung command does not keep its wait and terminal alive.
 	 */
 	hasActiveForegroundCommand(): boolean {
-		return this.currentProcess !== null
+		for (const running of this.runningCommands) {
+			if (running.awaited || running.useStandalone) {
+				return true
+			}
+		}
+		return false
 	}
 
 	/**

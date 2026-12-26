@@ -149,7 +149,7 @@ export const ChatRowContent = memo(
 		responseStarted,
 	}: ChatRowContentProps) => {
 		const {
-			backgroundCommandRunning,
+			runningCommandTs,
 			backgroundEditEnabled,
 			mcpServers,
 			mcpMarketplaceCatalog,
@@ -765,7 +765,7 @@ export const ChatRowContent = memo(
 					isCommandCompleted={isCommandCompleted}
 					isCommandExecuting={isCommandExecuting}
 					isCommandPending={isCommandPending}
-					isCommandRunning={backgroundCommandRunning === true}
+					isCommandRunning={(runningCommandTs ?? []).includes(message.ts)}
 					isOutputFullyExpanded={isOutputFullyExpanded}
 					message={message}
 					onCancelCommand={onCancelCommand}

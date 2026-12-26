@@ -3,6 +3,12 @@ import { getShellForProfile } from "@utils/shell"
 import pWaitFor from "p-wait-for"
 import * as vscode from "vscode"
 import {
+	type CommandScript,
+	createCommandScript,
+	deleteCommandScript,
+	shouldRunFromScript,
+} from "@/integrations/terminal/commandScript"
+import {
 	TerminalInfo as ITerminalInfo,
 	ITerminalManager,
 	TerminalProcessResultPromise as ITerminalProcessResultPromise,
@@ -173,6 +179,29 @@ export class VscodeTerminalManager implements ITerminalManager {
 		const process = new VscodeTerminalProcess()
 		this.processes.set(vscodeTerminalInfo.id, process)
 
+		// A long multi-line command is damaged on its way into the terminal and leaves the shell
+		// waiting for input, so it is run from a script file. Only the text sent to the terminal
+		// changes: the command shown to the user and the model stays the original one.
+		const script = this.writeCommandScript(vscodeTerminalInfo, command)
+		const terminalCommand = script ? script.terminalCommand : command
+		if (script) {
+			let ranWithoutShellIntegration = false
+			process.once("no_shell_integration", () => {
+				ranWithoutShellIntegration = true
+			})
+			process.once("completed", () => {
+				// "no_shell_integration" is emitted right after "completed", so decide after both.
+				setTimeout(() => {
+					// Keep the file when the shell may not have read it yet: after an interrupt, or
+					// without shell integration, where completion is only assumed. The periodic
+					// cleanup of the temp directory removes it later.
+					if (!process.wasTerminated && !ranWithoutShellIntegration) {
+						deleteCommandScript(script.filePath)
+					}
+				}, 0)
+			})
+		}
+
 		process.once("completed", () => {
 			Logger.log(`[TerminalManager] Terminal ${vscodeTerminalInfo.id} completed, setting busy to false`)
 			vscodeTerminalInfo.busy = false
@@ -209,7 +238,7 @@ export class VscodeTerminalManager implements ITerminalManager {
 		// if shell integration is already active, run the command immediately
 		if (vscodeTerminalInfo.terminal.shellIntegration) {
 			process.waitForShellIntegration = false
-			process.run(vscodeTerminalInfo.terminal, command)
+			process.run(vscodeTerminalInfo.terminal, terminalCommand)
 		} else {
 			// docs recommend waiting 3s for shell integration to activate
 			Logger.log(
@@ -233,12 +262,33 @@ export class VscodeTerminalManager implements ITerminalManager {
 					const existingProcess = this.processes.get(vscodeTerminalInfo.id)
 					if (existingProcess && existingProcess.waitForShellIntegration) {
 						existingProcess.waitForShellIntegration = false
-						existingProcess.run(vscodeTerminalInfo.terminal, command)
+						existingProcess.run(vscodeTerminalInfo.terminal, terminalCommand)
 					}
 				})
 		}
 
 		return mergePromise(process, promise)
+	}
+
+	/**
+	 * Write a command to a script file if it cannot be sent to the terminal directly.
+	 *
+	 * @returns The script file and the command that sources it, or undefined if the command is sent directly
+	 */
+	private writeCommandScript(terminalInfo: TerminalInfo, command: string): CommandScript | undefined {
+		try {
+			const shellPath = terminalInfo.shellPath ?? this.getInteractiveShellPath()
+			if (!shouldRunFromScript(command, shellPath)) {
+				return undefined
+			}
+			const script = createCommandScript(command)
+			Logger.log(`[TerminalManager] Terminal ${terminalInfo.id}: running long multi-line command from ${script.filePath}`)
+			return script
+		} catch (error) {
+			// Sending the command directly may leave the shell waiting for input, but the user can stop it.
+			Logger.error("[TerminalManager] Failed to write the command script, sending the command directly", error)
+			return undefined
+		}
 	}
 
 	async getOrCreateTerminal(cwd: string): Promise<ITerminalInfo> {

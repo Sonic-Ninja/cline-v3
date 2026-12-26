@@ -113,7 +113,7 @@ export const CommandOutputRow = memo(
 		isCommandPending = false,
 		isCommandCompleted = false,
 		isBackgroundExec = false, // vscodeTerminalExecutionMode === "backgroundExec"
-		isCommandRunning = false, // the extension reports a command is currently being executed
+		isCommandRunning = false, // the extension reports that this row's command is running
 		onCancelCommand,
 		icon,
 		title,
@@ -165,11 +165,11 @@ export const CommandOutputRow = memo(
 
 		const requestsApproval = rawCommand.endsWith(COMMAND_REQ_APP_STRING)
 		const command = requestsApproval ? rawCommand.slice(0, -COMMAND_REQ_APP_STRING.length) : rawCommand
-		// Shown in both terminal modes while a command is actually running, including before it has
-		// produced any output (e.g. a shell waiting on an unclosed quote). Not shown while the
-		// command is still awaiting approval, since nothing is running yet.
-		const showCancelButton =
-			isCommandRunning && (isCommandExecuting || isCommandPending) && typeof onCancelCommand === "function"
+		// Shown in both terminal modes while this row's own command is running, including before it
+		// has produced any output (e.g. a shell waiting on an unclosed quote) and after later
+		// commands have started. Not shown while the command is still awaiting approval, or for a
+		// different command that happens to be running, since this row's command is not running then.
+		const showCancelButton = isCommandRunning && typeof onCancelCommand === "function"
 
 		const commandHeader = (
 			<div className="flex items-center gap-2.5 mb-3">

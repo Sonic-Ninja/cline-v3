@@ -67,6 +67,11 @@ export interface ExtensionState {
 	vscodeTerminalExecutionMode: string
 	backgroundCommandRunning?: boolean
 	backgroundCommandTaskId?: string
+	/**
+	 * Timestamps of the chat messages ("command" ask or say) of the commands that are running.
+	 * Lets each command row and the footer offer Stop only for a command that is actually running.
+	 */
+	runningCommandTs?: number[]
 	lastCompletedCommandTs?: number
 	userInfo?: UserInfo
 	version: string

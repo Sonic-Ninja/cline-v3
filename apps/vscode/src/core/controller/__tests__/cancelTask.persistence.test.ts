@@ -13,12 +13,19 @@ import sinon from "sinon"
 
 const HISTORY_ITEM = { id: "task-1", ts: 1, task: "do something" }
 
-function createFakeController(options: { clineMessages: unknown[]; saveFails?: boolean }) {
+function createFakeController(options: {
+	clineMessages: unknown[]
+	saveFails?: boolean
+	/** In-memory API history. Defaults to one message. */
+	apiConversationHistory?: unknown[]
+	/** The API history file already exists on disk (a saved task that is being re-opened). */
+	apiHistoryOnDisk?: boolean
+}) {
 	const callOrder: string[] = []
 	// Models the real lookup: it only succeeds once both files have been written
 	let savedClineMessages = false
-	let savedApiHistory = false
-	const apiConversationHistory = [{ role: "user", content: "hello" }]
+	let savedApiHistory = options.apiHistoryOnDisk ?? false
+	const apiConversationHistory = options.apiConversationHistory ?? [{ role: "user", content: "hello" }]
 
 	const messageStateHandler = {
 		getClineMessages: () => options.clineMessages,
@@ -91,6 +98,25 @@ describe("Controller.cancelTask conversation preservation", () => {
 		sinon.assert.calledOnce(controller.postStateToWebview)
 		assert.equal(task.taskState.abandoned, true)
 		assert.equal(controller.cancelInProgress, false)
+	})
+
+	it("does not overwrite a saved API history with an empty one while the task is still loading", async () => {
+		// Chat messages are loaded before API history when a saved task is opened
+		const { controller, messageStateHandler, callOrder } = createFakeController({
+			clineMessages: [{ ts: 1, type: "say", say: "task", text: "do something" }],
+			apiConversationHistory: [],
+			apiHistoryOnDisk: true,
+		})
+
+		await cancelTask(controller)
+
+		sinon.assert.calledOnce(messageStateHandler.saveClineMessagesAndUpdateHistory)
+		sinon.assert.notCalled(messageStateHandler.overwriteApiConversationHistory)
+		assert.deepEqual(callOrder, ["abortTask", "saveClineMessages", "getTaskWithId"])
+
+		// The saved task is still found and re-opened
+		sinon.assert.calledOnceWithExactly(controller.initTask, undefined, undefined, undefined, HISTORY_ITEM, undefined)
+		sinon.assert.notCalled(controller.clearTask)
 	})
 
 	it("does not write anything for a task that has no messages", async () => {

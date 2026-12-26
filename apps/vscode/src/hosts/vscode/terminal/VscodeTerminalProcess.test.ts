@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, it } from "mocha"
+import { HostProvider } from "@/hosts/host-provider"
 import { setVscodeHostProviderMock } from "@/test/host-provider-test-utils"
 import "should"
 import * as sinon from "sinon"
@@ -407,8 +408,8 @@ describe("TerminalProcess (Integration Tests)", () => {
 	// terminate() is what lets the user stop a command that never completes, e.g. a shell left at a
 	// continuation prompt by an unclosed quote.
 	describe("terminate", () => {
-		// A stream that produces no output and does not end until release() is called
-		function createHangingStream() {
+		// A stream that yields the given chunks (none by default) and then does not end until release() is called
+		function createHangingStream(chunksBeforeHang: string[] = []) {
 			let release: () => void = () => {}
 			const gate = new Promise<void>((resolve) => {
 				release = resolve
@@ -417,6 +418,9 @@ describe("TerminalProcess (Integration Tests)", () => {
 				release,
 				stream: {
 					async *[Symbol.asyncIterator](): AsyncGenerator<string> {
+						for (const chunk of chunksBeforeHang) {
+							yield chunk
+						}
 						await gate
 					},
 				},
@@ -460,6 +464,43 @@ describe("TerminalProcess (Integration Tests)", () => {
 			await runPromise
 			countEmits(emitSpy, "completed").should.equal(1)
 			countEmits(emitSpy, "continue").should.equal(1)
+		})
+
+		it("should emit an unfinished last line before completed, and only once", async () => {
+			const terminal = TerminalRegistry.createTerminal().terminal
+			createdTerminals.push(terminal)
+
+			// The command prints text without a trailing newline and then hangs
+			const hanging = createHangingStream(["still working"])
+			sandbox.stub(terminal, "shellIntegration").get(() => ({
+				executeCommand: sandbox.stub().returns({ read: () => hanging.stream }),
+			}))
+			sandbox.stub(terminal, "sendText")
+			const emitSpy = sandbox.spy(process, "emit") as sinon.SinonSpy
+
+			const runPromise = process.run(terminal, "sleep 1000")
+			// Let run() consume the first chunk. It has no newline, so it stays in the buffer.
+			await sandbox.clock.tickAsync(0)
+			emitSpy.calledWith("line", "still working").should.be.false()
+
+			process.terminate()
+
+			const events = emitSpy.getCalls().map((call) => call.args)
+			const lineIndex = events.findIndex((args) => args[0] === "line" && args[1] === "still working")
+			const completedIndex = events.findIndex((args) => args[0] === "completed")
+			lineIndex.should.be.greaterThan(-1)
+			completedIndex.should.be.greaterThan(-1)
+			// A line emitted after "completed" reaches listeners that are already done with the command
+			lineIndex.should.be.below(completedIndex)
+			events.filter((args) => args[0] === "line" && args[1] === "still working").length.should.equal(1)
+
+			hanging.release()
+			await runPromise
+			countEmits(emitSpy, "completed").should.equal(1)
+			emitSpy
+				.getCalls()
+				.filter((call) => call.args[0] === "line" && call.args[1] === "still working")
+				.length.should.equal(1)
 		})
 
 		it("should not emit completion twice for terminals without shell integration", async () => {
@@ -530,6 +571,127 @@ describe("TerminalProcess (Integration Tests)", () => {
 
 			hanging.release()
 			await runPromise
+		})
+
+		// What the terminal-contents fallback copies from the terminal. It needs several lines: the
+		// fallback drops everything up to the last prompt line, which would leave a single line empty.
+		const TERMINAL_CONTENTS = "user@host % test-command\ncommand output\nuser@host %"
+
+		// Replaces the clipboard used by the terminal-contents fallback. Each read of the terminal makes
+		// two clipboard reads: the original clipboard, then the copied terminal contents. The read
+		// numbered holdReadNumber stays pending until release() is called.
+		function stubClipboard(holdReadNumber: number) {
+			let release: () => void = () => {}
+			const gate = new Promise<void>((resolve) => {
+				release = resolve
+			})
+			let markReached: () => void = () => {}
+			const reached = new Promise<void>((resolve) => {
+				markReached = resolve
+			})
+			let readCount = 0
+			sandbox.stub(HostProvider.env, "clipboardReadText").callsFake(async () => {
+				readCount++
+				const value = readCount % 2 === 1 ? "original clipboard" : TERMINAL_CONTENTS
+				if (readCount === holdReadNumber) {
+					markReached()
+					await gate
+				}
+				return { value } as any
+			})
+			sandbox.stub(HostProvider.env, "clipboardWriteText").resolves({} as any)
+			return { release, reached }
+		}
+
+		function countFallbackLines(emitSpy: sinon.SinonSpy): number {
+			return emitSpy
+				.getCalls()
+				.filter((call) => call.args[0] === "line" && String(call.args[1]).includes("executed successfully")).length
+		}
+
+		it("should not complete twice when terminated during the clipboard fallback", async () => {
+			const terminal = TerminalRegistry.createTerminal().terminal
+			createdTerminals.push(terminal)
+
+			// The stream ends without any output, which sends run() into the clipboard fallback
+			sandbox.stub(terminal, "shellIntegration").get(() => ({
+				executeCommand: sandbox.stub().returns({ read: () => createMockStream([]) }),
+			}))
+			sandbox.stub(terminal, "sendText")
+			const clipboard = stubClipboard(1)
+			const emitSpy = sandbox.spy(process, "emit") as sinon.SinonSpy
+
+			const runPromise = process.run(terminal, "test-command")
+			// run() is now waiting for the first clipboard read of the fallback
+			await clipboard.reached
+			countEmits(emitSpy, "completed").should.equal(0)
+
+			process.terminate()
+			countEmits(emitSpy, "completed").should.equal(1)
+			countEmits(emitSpy, "continue").should.equal(1)
+
+			clipboard.release()
+			await runPromise
+
+			countEmits(emitSpy, "completed").should.equal(1)
+			countEmits(emitSpy, "continue").should.equal(1)
+			// A stopped command must not be reported as executed successfully
+			countFallbackLines(emitSpy).should.equal(0)
+		})
+
+		it("should not complete twice when terminated during the second terminal read of the fallback", async () => {
+			const terminal = TerminalRegistry.createTerminal().terminal
+			createdTerminals.push(terminal)
+
+			sandbox.stub(terminal, "shellIntegration").get(() => ({
+				executeCommand: sandbox.stub().returns({ read: () => createMockStream([]) }),
+			}))
+			sandbox.stub(terminal, "sendText")
+			// Reads 1 and 2 belong to the first terminal read; read 3 starts the second one
+			const clipboard = stubClipboard(3)
+			const emitSpy = sandbox.spy(process, "emit") as sinon.SinonSpy
+
+			const runPromise = process.run(terminal, "test-command")
+			await clipboard.reached
+			countEmits(emitSpy, "completed").should.equal(0)
+
+			process.terminate()
+			countEmits(emitSpy, "completed").should.equal(1)
+			countEmits(emitSpy, "continue").should.equal(1)
+
+			clipboard.release()
+			await runPromise
+
+			countEmits(emitSpy, "completed").should.equal(1)
+			countEmits(emitSpy, "continue").should.equal(1)
+		})
+
+		it("should not complete twice when terminated during the clipboard fallback without shell integration", async () => {
+			const terminal = vscode.window.createTerminal({ name: "Test Terminal" })
+			createdTerminals.push(terminal)
+
+			sandbox.stub(terminal, "shellIntegration").get(() => undefined)
+			sandbox.stub(terminal, "sendText")
+			const clipboard = stubClipboard(1)
+			const emitSpy = sandbox.spy(process, "emit") as sinon.SinonSpy
+
+			const runPromise = process.run(terminal, "test-command")
+			// Past the 3 second wait, run() starts the clipboard fallback
+			await sandbox.clock.tickAsync(3000)
+			await clipboard.reached
+			countEmits(emitSpy, "completed").should.equal(0)
+
+			process.terminate()
+			countEmits(emitSpy, "completed").should.equal(1)
+			countEmits(emitSpy, "continue").should.equal(1)
+
+			clipboard.release()
+			await runPromise
+
+			countEmits(emitSpy, "completed").should.equal(1)
+			countEmits(emitSpy, "continue").should.equal(1)
+			countEmits(emitSpy, "no_shell_integration").should.equal(0)
+			countFallbackLines(emitSpy).should.equal(0)
 		})
 	})
 

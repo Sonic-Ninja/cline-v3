@@ -60,6 +60,11 @@ export class VscodeTerminalProcess extends EventEmitter<TerminalProcessEvents> i
 		const returnCurrentTerminalContents = async () => {
 			try {
 				const terminalSnapshot = await getLatestTerminalOutput()
+				// terminate() ran while the terminal contents were being read: the command was stopped,
+				// so do not report it as executed successfully.
+				if (this.terminated) {
+					return
+				}
 				if (terminalSnapshot && terminalSnapshot.trim()) {
 					const fallbackMessage = `The command's output could not be captured due to some technical issue, however it has been executed successfully. Here's the current terminal's content to help you get the command's output:\n\n${terminalSnapshot}`
 					this.emit("line", fallbackMessage)
@@ -249,6 +254,12 @@ export class VscodeTerminalProcess extends EventEmitter<TerminalProcessEvents> i
 				telemetryService.captureTerminalExecution(true, "vscode", "shell_integration")
 			}
 
+			// terminate() may have run during the clipboard fallback awaits above. It already emitted
+			// completed/continue, so emitting them again here would complete the command twice.
+			if (this.terminated) {
+				return
+			}
+
 			// for now we don't want this delaying requests since we don't send diagnostics automatically anymore (previous: "even though the command is finished, we still want to consider it 'hot' in case so that api request stalls to let diagnostics catch up")
 			// to explain this further, before we would send workspace diagnostics automatically with each request, but now we only send new diagnostics after file edits, so there's no need to wait for a bit after commands run to let diagnostics catch up
 			if (this.hotTimer) {
@@ -279,6 +290,11 @@ export class VscodeTerminalProcess extends EventEmitter<TerminalProcessEvents> i
 				telemetryService.captureTerminalExecution(true, "vscode", "clipboard")
 			} else {
 				telemetryService.captureTerminalExecution(false, "vscode", "none")
+			}
+			// terminate() may have run during the clipboard fallback awaits above. It already emitted
+			// completed/continue, so emitting them again here would complete the command twice.
+			if (this.terminated) {
+				return
 			}
 			// For terminals without shell integration, we can't know when the command completes
 			// So we'll just emit the continue event after a delay
@@ -355,6 +371,11 @@ export class VscodeTerminalProcess extends EventEmitter<TerminalProcessEvents> i
 		}
 		this.isHot = false
 		this.signal = "SIGINT"
+
+		// Flush an unfinished last line before announcing completion, in the same order as a normal
+		// completion in run(). A line emitted after "completed" reaches listeners that have already
+		// finished with this command, and would surface as a late output prompt.
+		this.emitRemainingBufferIfListening()
 
 		this.emit("completed", this.getCompletionDetails())
 		this.continue()

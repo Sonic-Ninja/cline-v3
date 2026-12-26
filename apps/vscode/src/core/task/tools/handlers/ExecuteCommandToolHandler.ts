@@ -112,6 +112,10 @@ export class ExecuteCommandToolHandler implements IFullyManagedTool {
 			return await config.callbacks.sayAndCreateMissingParamError(this.name, "requires_approval")
 		}
 
+		// The required parameters are present, so the count is reset here. An incomplete command
+		// (checked further down, once the workspace prefix is removed) is still a mistake and must
+		// add to the count from before this reset, otherwise repeated ones never reach the limit.
+		const mistakeCountBeforeCommand = config.taskState.consecutiveMistakeCount
 		config.taskState.consecutiveMistakeCount = 0
 
 		// Handling of timeout while in yolo mode or background exec mode
@@ -197,7 +201,7 @@ export class ExecuteCommandToolHandler implements IFullyManagedTool {
 		if (!config.isSubagentExecution) {
 			const incompleteCommandError = config.callbacks.getIncompleteCommandError?.(actualCommand)
 			if (incompleteCommandError) {
-				config.taskState.consecutiveMistakeCount++
+				config.taskState.consecutiveMistakeCount = mistakeCountBeforeCommand + 1
 				await config.callbacks.removeLastPartialMessageIfExistsWithType("ask", "command")
 				await config.callbacks.say("error", incompleteCommandError)
 				return formatResponse.toolError(incompleteCommandError)

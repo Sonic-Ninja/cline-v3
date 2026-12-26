@@ -175,4 +175,40 @@ describe("ExecuteCommandToolHandler.execute – incomplete commands", () => {
 		sinon.assert.notCalled(callbacks.getIncompleteCommandError)
 		sinon.assert.calledOnce(callbacks.executeCommandTool)
 	})
+
+	it("counts repeated incomplete commands towards the mistake limit", async () => {
+		const { config, callbacks, taskState, handler } = createConfig({ incompleteCommandError: INCOMPLETE_ERROR })
+
+		await handler.execute(config, makeBlock('echo "one'))
+		await handler.execute(config, makeBlock('echo "two'))
+		await handler.execute(config, makeBlock('echo "three'))
+
+		assert.equal(taskState.consecutiveMistakeCount, 3)
+		sinon.assert.notCalled(callbacks.executeCommandTool)
+	})
+
+	it("adds an incomplete command to the mistakes made before it", async () => {
+		const { config, taskState, handler } = createConfig({ incompleteCommandError: INCOMPLETE_ERROR })
+		taskState.consecutiveMistakeCount = 2
+
+		await handler.execute(config, makeBlock('echo "unclosed'))
+
+		assert.equal(taskState.consecutiveMistakeCount, 3)
+	})
+
+	it("resets the mistake count when a complete command runs after incomplete ones", async () => {
+		const { config, callbacks, taskState, handler } = createConfig({ incompleteCommandError: undefined })
+		callbacks.getIncompleteCommandError.onFirstCall().returns(INCOMPLETE_ERROR)
+		callbacks.getIncompleteCommandError.onSecondCall().returns(INCOMPLETE_ERROR)
+
+		await handler.execute(config, makeBlock('echo "one'))
+		await handler.execute(config, makeBlock('echo "two'))
+		assert.equal(taskState.consecutiveMistakeCount, 2)
+
+		const result = await handler.execute(config, makeBlock('echo "three"'))
+
+		assert.equal(result, "ok")
+		sinon.assert.calledOnce(callbacks.executeCommandTool)
+		assert.equal(taskState.consecutiveMistakeCount, 0)
+	})
 })
