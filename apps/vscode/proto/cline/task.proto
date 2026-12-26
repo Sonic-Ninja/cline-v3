@@ -12,8 +12,8 @@ option java_package = "bot.cline.proto";
 service TaskService {
   // Cancels the currently running task
   rpc cancelTask(EmptyRequest) returns (Empty);
-  // Cancels the currently running background command
-  rpc cancelBackgroundCommand(EmptyRequest) returns (Empty);
+  // Cancels running commands. With command_ts set, only that command is stopped.
+  rpc cancelBackgroundCommand(CancelBackgroundCommandRequest) returns (Empty);
   // Clears the current task
   rpc clearTask(EmptyRequest) returns (Empty);
   // Gets the total size of all tasks
@@ -114,6 +114,15 @@ message AskResponseRequest {
   repeated string files = 5;
   string task_id = 6;
   string ask_id = 7;
+}
+
+// Request for cancelling running commands
+message CancelBackgroundCommandRequest {
+  Metadata metadata = 1;
+  // Timestamp of the chat message ("command" ask or say) of the command to stop.
+  // When not set, every command the task is waiting on and every background-exec
+  // command is cancelled.
+  optional int64 command_ts = 2;
 }
 
 // Request for executing a quick win task

@@ -148,9 +148,50 @@ async function checkWorktreeAutoOpen(stateManager: StateManager): Promise<void> 
 }
 
 /**
+ * Longest that teardown waits for one flush of pending state. tearDown() flushes twice, so the
+ * worst case is twice this. The value is a judgement call: long enough for a normal local write,
+ * short enough that the rest of teardown still runs if a write never settles.
+ */
+export const TEARDOWN_FLUSH_TIMEOUT_MS = 2000
+
+/**
+ * Writes any debounced state changes to disk immediately.
+ * Never throws: teardown must continue even if storage is unavailable or was never initialized.
+ * Never waits longer than timeoutMs: a write that does not settle (e.g. a stalled network drive)
+ * must not keep webviews, hook processes and the other services from being cleaned up.
+ * A flush that outlives the timeout is left running, so it can still complete in the background.
+ */
+export async function flushPendingStateSafely(timeoutMs: number = TEARDOWN_FLUSH_TIMEOUT_MS): Promise<void> {
+	let timer: NodeJS.Timeout | undefined
+	try {
+		const flush = StateManager.get().flushPendingState()
+		const timedOut = await Promise.race([
+			flush.then(() => false),
+			new Promise<boolean>((resolve) => {
+				timer = setTimeout(() => resolve(true), timeoutMs)
+			}),
+		])
+		if (timedOut) {
+			Logger.error(`[Cline] Flushing pending state during teardown did not finish within ${timeoutMs}ms, continuing`)
+		}
+	} catch (error) {
+		Logger.error("[Cline] Failed to flush pending state during teardown:", error)
+	} finally {
+		if (timer) {
+			clearTimeout(timer)
+		}
+	}
+}
+
+/**
  * Performs cleanup when Cline is deactivated that is common to all platforms.
  */
 export async function tearDown(): Promise<void> {
+	// State writes are debounced, so anything changed in the last moments before shutdown
+	// (including the active task's history entry) is only in memory. Write it out first, in case
+	// the host stops waiting before the rest of teardown finishes.
+	await flushPendingStateSafely()
+
 	AgentConfigLoader.getInstance()?.dispose()
 	PostHogClientProvider.getInstance().dispose()
 	telemetryService.dispose()
@@ -158,6 +199,9 @@ export async function tearDown(): Promise<void> {
 	featureFlagsService.dispose()
 	// Dispose all webview instances
 	await WebviewProvider.disposeAllInstances()
+	// Disposing a webview aborts its active task, which saves the task's history entry through
+	// the same debounce. Flush again so the conversation is still listed after a window reload.
+	await flushPendingStateSafely()
 	syncWorker().dispose()
 	clearOnboardingModelsCache()
 

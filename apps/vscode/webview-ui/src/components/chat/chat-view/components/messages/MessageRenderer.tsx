@@ -113,7 +113,11 @@ export const MessageRenderer: React.FC<MessageRendererProps> = ({
 				lastModifiedMessage={modifiedMessages.at(-1)}
 				message={messageOrGroup}
 				mode={mode}
-				onCancelCommand={() => messageHandlers.executeButtonAction("cancel")}
+				onCancelCommand={() => {
+					// Stop this row's own command, named by the timestamp of its message.
+					// A failed stop is already reported through messageHandlers.responseError
+					void messageHandlers.stopCommand(messageOrGroup.ts).catch(() => {})
+				}}
 				onHeightChange={onHeightChange}
 				onSetQuote={onSetQuote}
 				onToggleExpand={onToggleExpand}

@@ -10,6 +10,7 @@ export type ButtonActionType =
 	| "proceed" // Send messageResponse or yesButtonClicked
 	| "new_task" // Start a new task
 	| "cancel" // Cancel streaming
+	| "stop_command" // Stop only the running command, the task continues
 	| "utility" // Execute utility function (condense, report_bug)
 	| "retry" // Retry the last action
 
@@ -74,6 +75,16 @@ export const BUTTON_CONFIGS: Record<string, ButtonConfig> = {
 		secondaryText: "Reject",
 		primaryAction: "approve",
 		secondaryAction: "reject",
+	},
+	// An approved command that is running but has not produced output yet. Without this state the
+	// already-answered "Run Command / Reject" buttons stay on screen, disabled, with no way out.
+	command_running: {
+		sendingDisabled: true,
+		enableButtons: true,
+		primaryText: undefined,
+		secondaryText: "Stop Command",
+		primaryAction: undefined,
+		secondaryAction: "stop_command",
 	},
 	command_output: {
 		sendingDisabled: false,

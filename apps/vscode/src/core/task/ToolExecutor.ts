@@ -122,6 +122,9 @@ export class ToolExecutor {
 			userContent: ClineContent[],
 			context: "initial_task" | "resume" | "feedback",
 		) => Promise<{ cancel?: boolean; wasCancelled?: boolean; contextModification?: string; errorMessage?: string }>,
+
+		// Optional: reports a command that would leave the interactive shell waiting for more input
+		private getIncompleteCommandError?: (command: string) => string | undefined,
 	) {
 		this.autoApprover = new AutoApprove(this.stateManager)
 
@@ -174,6 +177,7 @@ export class ToolExecutor {
 				updateTaskHistory: async () => [],
 				executeCommandTool: this.executeCommandTool,
 				cancelRunningCommandTool: this.cancelRunningCommandTool,
+				getIncompleteCommandError: this.getIncompleteCommandError,
 				doesLatestTaskCompletionHaveNewChanges: this.doesLatestTaskCompletionHaveNewChanges,
 				updateFCListFromToolResponse: this.updateFCListFromToolResponse,
 				sayAndCreateMissingParamError: this.sayAndCreateMissingParamError,

@@ -113,6 +113,7 @@ export const CommandOutputRow = memo(
 		isCommandPending = false,
 		isCommandCompleted = false,
 		isBackgroundExec = false, // vscodeTerminalExecutionMode === "backgroundExec"
+		isCommandRunning = false, // the extension reports that this row's command is running
 		onCancelCommand,
 		icon,
 		title,
@@ -124,6 +125,7 @@ export const CommandOutputRow = memo(
 		isCommandPending?: boolean
 		isCommandCompleted?: boolean
 		isBackgroundExec?: boolean
+		isCommandRunning?: boolean
 		onCancelCommand?: () => void
 		icon?: JSX.Element | null
 		title?: JSX.Element | null
@@ -163,8 +165,11 @@ export const CommandOutputRow = memo(
 
 		const requestsApproval = rawCommand.endsWith(COMMAND_REQ_APP_STRING)
 		const command = requestsApproval ? rawCommand.slice(0, -COMMAND_REQ_APP_STRING.length) : rawCommand
-		const showCancelButton =
-			(isCommandExecuting || isCommandPending) && typeof onCancelCommand === "function" && isBackgroundExec
+		// Shown in both terminal modes while this row's own command is running, including before it
+		// has produced any output (e.g. a shell waiting on an unclosed quote) and after later
+		// commands have started. Not shown while the command is still awaiting approval, or for a
+		// different command that happens to be running, since this row's command is not running then.
+		const showCancelButton = isCommandRunning && typeof onCancelCommand === "function"
 
 		const commandHeader = (
 			<div className="flex items-center gap-2.5 mb-3">
@@ -203,14 +208,7 @@ export const CommandOutputRow = memo(
 									<Button
 										onClick={(e) => {
 											e.stopPropagation()
-											if (isBackgroundExec) {
-												onCancelCommand?.()
-											} else {
-												// For regular terminal mode, show a message
-												alert(
-													"This command is running in the VSCode terminal. You can manually stop it using Ctrl+C in the terminal, or switch to Background Execution mode in settings for cancellable commands.",
-												)
-											}
+											onCancelCommand?.()
 										}}
 										size="sm"
 										variant="secondary">

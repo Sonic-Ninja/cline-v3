@@ -39,8 +39,20 @@ export class VscodeTerminalProcess extends EventEmitter<TerminalProcessEvents> i
 	private hotTimer: NodeJS.Timeout | null = null
 	private exitCode: number | null | undefined = undefined
 	private signal: NodeJS.Signals | null = null
+	private terminal: vscode.Terminal | undefined
+	private terminated = false
+
+	/** True once terminate() has been called. The terminal's state is then unknown, so it should not be reused. */
+	get wasTerminated(): boolean {
+		return this.terminated
+	}
 
 	async run(terminal: vscode.Terminal, command: string) {
+		// terminate() was called while waiting for shell integration, so never start the command.
+		if (this.terminated) {
+			return
+		}
+		this.terminal = terminal
 		this.exitCode = undefined
 		this.signal = null
 
@@ -48,6 +60,11 @@ export class VscodeTerminalProcess extends EventEmitter<TerminalProcessEvents> i
 		const returnCurrentTerminalContents = async () => {
 			try {
 				const terminalSnapshot = await getLatestTerminalOutput()
+				// terminate() ran while the terminal contents were being read: the command was stopped,
+				// so do not report it as executed successfully.
+				if (this.terminated) {
+					return
+				}
 				if (terminalSnapshot && terminalSnapshot.trim()) {
 					const fallbackMessage = `The command's output could not be captured due to some technical issue, however it has been executed successfully. Here's the current terminal's content to help you get the command's output:\n\n${terminalSnapshot}`
 					this.emit("line", fallbackMessage)
@@ -67,6 +84,11 @@ export class VscodeTerminalProcess extends EventEmitter<TerminalProcessEvents> i
 			let didEmitEmptyLine = false
 
 			for await (let data of stream) {
+				// terminate() already released everything waiting on this process.
+				if (this.terminated) {
+					break
+				}
+
 				// Parse shell integration completion markers when present.
 				// Sequence format: ]633;D;<exitCode>
 				const completionMatches = [...data.matchAll(/\]633;D(?:;(-?\d+))?/g)]
@@ -208,6 +230,11 @@ export class VscodeTerminalProcess extends EventEmitter<TerminalProcessEvents> i
 				}
 			}
 
+			// terminate() already emitted completed/continue. Skip the clipboard fallback and duplicate events.
+			if (this.terminated) {
+				return
+			}
+
 			this.emitRemainingBufferIfListening()
 
 			// the command process is finished, let's check the output to see if we need to use the terminal capture fallback
@@ -227,6 +254,12 @@ export class VscodeTerminalProcess extends EventEmitter<TerminalProcessEvents> i
 				telemetryService.captureTerminalExecution(true, "vscode", "shell_integration")
 			}
 
+			// terminate() may have run during the clipboard fallback awaits above. It already emitted
+			// completed/continue, so emitting them again here would complete the command twice.
+			if (this.terminated) {
+				return
+			}
+
 			// for now we don't want this delaying requests since we don't send diagnostics automatically anymore (previous: "even though the command is finished, we still want to consider it 'hot' in case so that api request stalls to let diagnostics catch up")
 			// to explain this further, before we would send workspace diagnostics automatically with each request, but now we only send new diagnostics after file edits, so there's no need to wait for a bit after commands run to let diagnostics catch up
 			if (this.hotTimer) {
@@ -244,6 +277,11 @@ export class VscodeTerminalProcess extends EventEmitter<TerminalProcessEvents> i
 			// wait 3 seconds for the command to run
 			await new Promise((resolve) => setTimeout(resolve, 3000))
 
+			// terminate() already emitted completed/continue while we were waiting.
+			if (this.terminated) {
+				return
+			}
+
 			// For terminals without shell integration, also try to capture terminal content
 			await returnCurrentTerminalContents()
 			// Check if clipboard fallback worked
@@ -252,6 +290,11 @@ export class VscodeTerminalProcess extends EventEmitter<TerminalProcessEvents> i
 				telemetryService.captureTerminalExecution(true, "vscode", "clipboard")
 			} else {
 				telemetryService.captureTerminalExecution(false, "vscode", "none")
+			}
+			// terminate() may have run during the clipboard fallback awaits above. It already emitted
+			// completed/continue, so emitting them again here would complete the command twice.
+			if (this.terminated) {
+				return
 			}
 			// For terminals without shell integration, we can't know when the command completes
 			// So we'll just emit the continue event after a delay
@@ -296,6 +339,46 @@ export class VscodeTerminalProcess extends EventEmitter<TerminalProcessEvents> i
 		this.isListening = false
 		this.removeAllListeners("line")
 		this.emit("continue")
+	}
+
+	/**
+	 * Interrupt the running command and release anything awaiting this process.
+	 *
+	 * Shell integration gives no handle to the running command, so this sends Ctrl+C to the
+	 * terminal and then releases the wait whether or not the shell reacted. That covers a shell
+	 * stuck at a continuation prompt (e.g. `dquote>` after an unclosed quote), where the command
+	 * never starts and would otherwise never complete.
+	 *
+	 * Termination cannot be confirmed from here, so callers should not reuse the terminal.
+	 */
+	terminate(): void {
+		if (this.terminated) {
+			return
+		}
+		this.terminated = true
+		// If the manager is still waiting for shell integration, this stops it from starting the command.
+		this.waitForShellIntegration = false
+
+		try {
+			this.terminal?.sendText("\u0003", false)
+		} catch (error) {
+			Logger.error("Failed to send interrupt to terminal:", error)
+		}
+
+		if (this.hotTimer) {
+			clearTimeout(this.hotTimer)
+			this.hotTimer = null
+		}
+		this.isHot = false
+		this.signal = "SIGINT"
+
+		// Flush an unfinished last line before announcing completion, in the same order as a normal
+		// completion in run(). A line emitted after "completed" reaches listeners that have already
+		// finished with this command, and would surface as a late output prompt.
+		this.emitRemainingBufferIfListening()
+
+		this.emit("completed", this.getCompletionDetails())
+		this.continue()
 	}
 
 	/**

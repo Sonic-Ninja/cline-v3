@@ -14,7 +14,7 @@ describe("Task stream cancellation lifecycle", () => {
 			taskState: { abort: false, abandoned: false, isStreaming: true, isWaitingForFirstChunk: true },
 			shouldRunTaskCancelHook: async () => true,
 			getActiveHookExecution: async () => undefined,
-			commandExecutor: { hasActiveBackgroundCommand: () => false },
+			commandExecutor: { hasActiveBackgroundCommand: () => false, hasActiveForegroundCommand: () => false },
 			stateManager: {
 				getGlobalSettingsKey: () => false,
 				getApiConfiguration: () => ({}),

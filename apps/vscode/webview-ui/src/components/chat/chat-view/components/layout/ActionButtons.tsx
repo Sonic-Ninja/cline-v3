@@ -4,7 +4,8 @@ import { VSCodeButton } from "@vscode/webview-ui-toolkit/react"
 import type React from "react"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { VirtuosoHandle } from "react-virtuoso"
-import { ButtonActionType, getButtonConfig } from "../../shared/buttonConfig"
+import { useExtensionState } from "@/context/ExtensionStateContext"
+import { BUTTON_CONFIGS, ButtonActionType, getButtonConfig } from "../../shared/buttonConfig"
 import type { ChatState, MessageHandlers } from "../../types/chatTypes"
 
 interface ActionButtonsProps {
@@ -33,6 +34,7 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({
 	scrollBehavior,
 }) => {
 	const { inputValue, selectedImages, selectedFiles, setSendingDisabled } = chatState
+	const { runningCommandTs } = useExtensionState()
 	const [isProcessing, setIsProcessing] = useState(false)
 
 	// Memoize last messages to avoid unnecessary recalculations
@@ -41,10 +43,29 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({
 		return len > 0 ? [messages[len - 1], messages[len - 2]] : [undefined, undefined]
 	}, [messages])
 
+	// The approval shown last belongs to a command the extension reports as running: it was
+	// approved and started, but no output has replaced the approval yet. The command is matched by
+	// its own message, so an approval shown while a different, earlier command still runs does not
+	// count, and the answer survives a webview reload.
+	const isLastMessageRunningCommand =
+		lastMessage !== undefined &&
+		lastMessage.type === "ask" &&
+		lastMessage.ask === "command" &&
+		lastMessage.partial !== true &&
+		(runningCommandTs ?? []).includes(lastMessage.ts)
+
 	// Memoize button configuration to avoid recalculation on every render
 	const buttonConfig = useMemo(() => {
-		return lastMessage ? getButtonConfig(lastMessage, mode) : { sendingDisabled: false, enableButtons: false }
-	}, [lastMessage, mode])
+		if (!lastMessage) {
+			return { sendingDisabled: false, enableButtons: false }
+		}
+		// Offer a way to stop the running command instead of leaving the answered Run/Reject
+		// buttons on screen, disabled.
+		if (isLastMessageRunningCommand) {
+			return BUTTON_CONFIGS.command_running
+		}
+		return getButtonConfig(lastMessage, mode)
+	}, [lastMessage, mode, isLastMessageRunningCommand])
 
 	// Single effect to handle all configuration updates
 	useEffect(() => {

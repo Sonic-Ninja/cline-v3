@@ -696,8 +696,10 @@ async function getBinaryLocation(name: string): Promise<string> {
 
 // This method is called when your extension is deactivated
 export async function deactivate() {
-	// Dispose Non-VSCode-specific services
-	tearDown()
+	// Dispose Non-VSCode-specific services.
+	// Awaited so VS Code waits for pending state (e.g. the active task's history entry) to be
+	// written to disk before the extension host shuts down.
+	await tearDown()
 
 	// VSCode-specific services
 	disposeVscodeCommentReviewController()

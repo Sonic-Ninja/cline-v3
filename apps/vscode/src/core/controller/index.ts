@@ -99,6 +99,8 @@ export class Controller {
 	private workspaceManager?: WorkspaceRootManager
 	private backgroundCommandRunning = false
 	private backgroundCommandTaskId?: string
+	// Timestamps of the chat messages of the commands that are running, as reported by the task
+	private runningCommandTs: number[] = []
 
 	// Flag to prevent duplicate cancellations from spam clicking
 	private cancelInProgress = false
@@ -521,6 +523,25 @@ export class Controller {
 			// Small delay to ensure state manager has persisted the history update
 			//await new Promise((resolve) => setTimeout(resolve, 100))
 
+			// Persist what is in memory before the lookup below. getTaskWithId() removes the task from
+			// history when its history entry or API conversation file is missing, which would drop a
+			// conversation that merely had not been saved yet (e.g. cancelled while a command was hung).
+			const cancelledTask = this.task
+			if (cancelledTask && cancelledTask.messageStateHandler.getClineMessages().length > 0) {
+				try {
+					await cancelledTask.messageStateHandler.saveClineMessagesAndUpdateHistory()
+					// Never write an empty API history: while a saved task is still loading, the chat
+					// messages are in memory before the API history is, and writing the empty value
+					// would replace the saved conversation on disk.
+					const apiConversationHistory = cancelledTask.messageStateHandler.getApiConversationHistory()
+					if (apiConversationHistory.length > 0) {
+						await cancelledTask.messageStateHandler.overwriteApiConversationHistory(apiConversationHistory)
+					}
+				} catch (error) {
+					Logger.error("[Controller.cancelTask] Failed to persist task before re-initializing", error)
+				}
+			}
+
 			// NOW try to get history after abort has finished (hook may have saved messages)
 			let historyItem: HistoryItem | undefined
 			try {
@@ -547,19 +568,42 @@ export class Controller {
 		}
 	}
 
-	updateBackgroundCommandState(running: boolean, taskId?: string) {
+	/**
+	 * Record which commands are running and send the change to the webview.
+	 * @param running Whether any command is running
+	 * @param taskId The task reporting the state. Omitted when the controller itself resets the state.
+	 * @param runningCommandTs Timestamps of the chat messages of the running commands
+	 */
+	updateBackgroundCommandState(running: boolean, taskId?: string, runningCommandTs: number[] = []) {
+		// A command left running by a task that is no longer the current one can still finish later.
+		// Its report must not replace the state of the current task.
+		if (taskId !== undefined && this.task?.taskId !== taskId) {
+			return
+		}
 		const nextTaskId = running ? taskId : undefined
-		if (this.backgroundCommandRunning === running && this.backgroundCommandTaskId === nextTaskId) {
+		const nextRunningCommandTs = running ? [...runningCommandTs] : []
+		const sameCommands =
+			this.runningCommandTs.length === nextRunningCommandTs.length &&
+			this.runningCommandTs.every((ts, index) => ts === nextRunningCommandTs[index])
+		if (this.backgroundCommandRunning === running && this.backgroundCommandTaskId === nextTaskId && sameCommands) {
 			return
 		}
 		this.backgroundCommandRunning = running
 		this.backgroundCommandTaskId = nextTaskId
+		this.runningCommandTs = nextRunningCommandTs
 		void this.postStateToWebview()
 	}
 
-	async cancelBackgroundCommand(): Promise<void> {
-		const didCancel = await this.task?.cancelBackgroundCommand()
-		if (!didCancel) {
+	/**
+	 * Cancel running commands of the current task.
+	 * @param commandTs Timestamp of the chat message of the command to stop. When omitted, every
+	 * command the task is waiting on and every background-exec command is cancelled.
+	 */
+	async cancelBackgroundCommand(commandTs?: number): Promise<void> {
+		const didCancel = await this.task?.cancelBackgroundCommand(commandTs)
+		// Only a cancel-everything request that found nothing means the state is stale. A named
+		// command that has already finished says nothing about the other commands.
+		if (!didCancel && commandTs === undefined) {
 			this.updateBackgroundCommandState(false)
 		}
 	}
@@ -1021,6 +1065,7 @@ export class Controller {
 			favoritedModelIds,
 			backgroundCommandRunning: this.backgroundCommandRunning,
 			backgroundCommandTaskId: this.backgroundCommandTaskId,
+			runningCommandTs: this.runningCommandTs,
 			// NEW: Add workspace information
 			workspaceRoots: this.workspaceManager?.getRoots() ?? [],
 			primaryRootIndex: this.workspaceManager?.getPrimaryIndex() ?? 0,

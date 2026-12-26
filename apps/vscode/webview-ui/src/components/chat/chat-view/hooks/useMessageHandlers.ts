@@ -1,10 +1,15 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import { EmptyRequest } from "@shared/proto/cline/common"
-import { NewTaskRequest } from "@shared/proto/cline/task"
+import { CancelBackgroundCommandRequest, NewTaskRequest } from "@shared/proto/cline/task"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { SlashServiceClient, TaskServiceClient } from "@/services/grpc-client"
-import { type AskResponsePayload, type AskResponseSender, captureAskIdentity, sendAskResponse } from "@/utils/askResponse"
+import {
+	type AskResponsePayload,
+	type AskResponseSender,
+	captureAskIdentity,
+	sendAskResponse,
+} from "@/utils/askResponse"
 import type { ButtonActionType } from "../shared/buttonConfig"
 import type { ChatState, MessageHandlers } from "../types/chatTypes"
 
@@ -41,6 +46,21 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 		},
 		[identity?.taskId, identity?.askId],
 	)
+
+	// Stop one running command, named by the timestamp of its chat message. The task is not
+	// cancelled: the agent gets a "cancelled by the user" tool result and the conversation continues.
+	const stopCommand = useCallback(async (commandTs: number) => {
+		try {
+			await TaskServiceClient.cancelBackgroundCommand(CancelBackgroundCommandRequest.create({ commandTs }))
+			// A stop that succeeds clears the error left by an earlier failed attempt
+			setResponseError(undefined)
+		} catch (error) {
+			console.error("Failed to stop command:", error)
+			setResponseError((error as Error).message)
+			// Rethrow so the caller can re-enable its buttons and the user can retry
+			throw error
+		}
+	}, [])
 
 	// Handle sending a message
 	const handleSendMessage = useCallback(
@@ -246,7 +266,8 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 					setEnableButtons(false)
 					try {
 						if (backgroundCommandRunning) {
-							await TaskServiceClient.cancelBackgroundCommand(EmptyRequest.create({})).catch((err) =>
+							// No command is named, so every command the task is waiting on is cancelled
+							await TaskServiceClient.cancelBackgroundCommand(CancelBackgroundCommandRequest.create({})).catch((err) =>
 								console.error("Failed to cancel background command:", err),
 							)
 						}
@@ -256,6 +277,15 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 						// Clear any pending state that might interfere with resume
 						setSendingDisabled(false)
 						setEnableButtons(true)
+					}
+					break
+				}
+
+				case "stop_command": {
+					// The footer offers this for the command message it is showing, so stop that
+					// command only. Nothing is stopped if the last message is not a command.
+					if (lastMessage && (lastMessage.ask === "command" || lastMessage.say === "command")) {
+						await stopCommand(lastMessage.ts)
 					}
 					break
 				}
@@ -290,6 +320,7 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 			startNewTask,
 			chatState,
 			backgroundCommandRunning,
+			stopCommand,
 			setSendingDisabled,
 			setEnableButtons,
 		],
@@ -302,6 +333,7 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 
 	return {
 		responseError,
+		stopCommand,
 		handleSendMessage,
 		executeButtonAction,
 		handleTaskCloseButtonClick,

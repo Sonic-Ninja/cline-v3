@@ -67,6 +67,11 @@ export interface ChatState {
  */
 export interface MessageHandlers {
 	responseError?: string
+	/**
+	 * Stop one running command, identified by the timestamp of its chat message. The task is not
+	 * cancelled. Rejects if the stop request fails, after reporting it through responseError.
+	 */
+	stopCommand: (commandTs: number) => Promise<void>
 	executeButtonAction: (action: ButtonActionType, text?: string, images?: string[], files?: string[]) => Promise<void>
 	handleSendMessage: (text: string, images: string[], files: string[]) => Promise<void>
 	handleTaskCloseButtonClick: () => void

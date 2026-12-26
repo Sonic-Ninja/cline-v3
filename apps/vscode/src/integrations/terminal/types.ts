@@ -236,6 +236,16 @@ export interface ITerminalManager {
 	 * @returns Processed output string
 	 */
 	processOutput(outputLines: string[], overrideLimit?: number): string
+
+	/**
+	 * Path of the interactive shell that commands are typed into, if this manager uses one.
+	 *
+	 * Implemented only by managers that send commands to an interactive shell (the VS Code
+	 * terminal), where an incomplete command leaves the shell waiting for more input and the
+	 * command never completes. Managers that run commands non-interactively do not implement it,
+	 * because there the shell reports a syntax error and exits.
+	 */
+	getInteractiveShellPath?(): string | undefined
 }
 
 /**
@@ -331,15 +341,20 @@ export interface CommandExecutorCallbacks {
 	/** Resolve the currently pending ask (if any). Used to release command_output waits on terminal lifecycle transitions. */
 	resolvePendingAsk?: (response: AskResponse["response"], identity?: { taskId: string; askId: string }) => void
 	getPendingAskIdentity?: () => { taskId: string; askId: string } | undefined
-	/** Update the background command running state in the controller */
-	updateBackgroundCommandState: (running: boolean) => void
+	/**
+	 * Update the running command state in the controller.
+	 * @param running Whether any command is running for this task
+	 * @param runningCommandTs Timestamps of the chat messages of the commands that are running.
+	 * Commands that have no chat message (e.g. subagent commands) are not listed.
+	 */
+	updateBackgroundCommandState: (running: boolean, runningCommandTs?: number[]) => void
 	/**
 	 * Update a cline message by index
 	 * Supports updating commandCompleted status and/or text content
 	 */
 	updateClineMessage: (index: number, updates: { commandCompleted?: boolean; text?: string }) => Promise<void>
 	/** Get cline messages array */
-	getClineMessages: () => Array<{ ask?: string; say?: string; text?: string }>
+	getClineMessages: () => Array<{ ask?: string; say?: string; text?: string; ts?: number }>
 	/** Add content to user message for next API request */
 	addToUserMessageContent: (content: { type: string; text: string }) => void
 }
@@ -389,6 +404,11 @@ export type FullCommandExecutorConfig = CommandExecutorConfig
 export interface OrchestrationOptions {
 	/** The command being executed */
 	command: string
+	/**
+	 * Timestamp of this command's chat message ("command" ask or say), when it has one.
+	 * Identifies the command so its own row is marked completed, not the latest command row.
+	 */
+	commandTs?: number
 	/** Optional timeout in seconds */
 	timeoutSeconds?: number
 	/** Callback to track output lines for background command tracking */
